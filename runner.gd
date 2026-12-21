@@ -3,6 +3,7 @@ extends CharacterBody3D
 var eye = Camera3D.new()
 var rope = []
 var along = 0.0
+var push_off = Vector3.ZERO
 var wall_time = 0.0
 var status = ""
 var gun
@@ -44,11 +45,13 @@ func attach(cables):
 			rope = line
 			along = point.distance_to(line[0])
 
-func step(dt,speed,jump):
+func step(dt,speed,jump,axis_override=null):
 	recoil = max(0.0,recoil-dt)
 	gun.position = Vector3(0.24,-0.21,-0.49+recoil)
 	flash.visible = recoil>0.045
 	var axis = Vector2(int(Input.is_key_pressed(KEY_D))-int(Input.is_key_pressed(KEY_A)),int(Input.is_key_pressed(KEY_S))-int(Input.is_key_pressed(KEY_W))).normalized()
+	if axis_override != null:
+		axis = axis_override
 	var wish = basis*Vector3(axis.x,0,axis.y)
 	if rope and not jump:
 		var line = rope[1]-rope[0]
@@ -76,7 +79,10 @@ func step(dt,speed,jump):
 			velocity = tangent.normalized()*speed*1.25-normal*2
 			velocity.y = -0.5
 			if jump:
-				velocity += normal*10+Vector3.UP*10
+				push_off = normal*12
+				velocity.y = 9.5
+	velocity += push_off
+	push_off = push_off.move_toward(Vector3.ZERO,dt*36)
 	move_and_slide()
 	if position.y < -6:
 		position = Vector3(0,1,10)

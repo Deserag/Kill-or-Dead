@@ -21,6 +21,8 @@ var heroes = {}
 var avatars = {}
 var foes = {}
 var visuals = {}
+var bonus = 0
+const REWARDS = ["", "Клык   +12% урона", "Перо   +10% скорости", "Кора   +15 HP"]
 var wave = 0
 var remaining = 0
 var spawn_timer = 0.0
@@ -175,7 +177,7 @@ func start(mode):
 
 func add_hero(id,kind,gun):
 	var hp = 150 if kind==0 else 100
-	heroes[id] = {"kind":kind,"gun":gun,"hp":hp,"maxhp":hp,"pos":Vector3(0 if id==1 else 2,0.2,10),"skills":[],"points":max(0,wave-1),"cool":0.0,"hit":0.0}
+	heroes[id] = {"kind":kind,"gun":gun,"hp":hp,"maxhp":hp,"pos":Vector3(0 if id==1 else 2,0.2,10),"loot":[], "skills":[],"points":max(0,wave-1),"cool":0.0,"hit":0.0}
 
 @rpc("any_peer","reliable")
 func register(kind:int,gun:int):
@@ -247,7 +249,11 @@ func next_wave():
 	remaining = (4+wave*2)*heroes.size()
 	spawn_timer = 1.0
 	if wave>1:
+		bonus = randi_range(1,3)
 		for h in heroes.values():
+			h.loot.append(bonus)
+			if bonus==3:
+				h.maxhp += 15
 			h.points += 1
 			h.hp = min(h.maxhp,h.hp+35)
 		spawn_timer = 6.0
@@ -285,7 +291,7 @@ func shoot(aim:Vector3):
 			closest = distance
 	if target!=-1:
 		var damage = (76 if h.gun else 21)*(1.35 if h.kind==2 else 1.0)*(1.4 if 3 in h.skills else 1.0)
-		foes[target].hp -= damage
+		foes[target].hp -= damage*(1.0+0.12*h.loot.count(1))
 		if foes[target].hp<=0:
 			foes.erase(target)
 
@@ -378,7 +384,7 @@ func _physics_process(dt):
 	var h = heroes.get(id)
 	tick -= dt
 	if h and h.hp>0:
-		player.step(dt,(9.1 if h.kind==1 else 7.0)*(1.2 if 1 in h.skills else 1.0),jumping)
+		player.step(dt,(9.1 if h.kind==1 else 7.0)*(1.2 if 1 in h.skills else 1.0)*(1.0+0.1*h.loot.count(2)),jumping)
 		jumping = false
 		if multiplayer.is_server():
 			h.pos = player.position
@@ -399,12 +405,17 @@ func _physics_process(dt):
 		tick = 0.05
 		if h and wave:
 			readout.text = "HP %d / %d     •     Волна %d / 5     •     Осталось %d     •     Очки %d [Tab]\n%s" % [h.hp,h.maxhp,wave,remaining+foes.size(),h.points,player.status if h.hp else "Возвращение на следующей волне"]
+			if h.loot:
+				readout.text += "\nПоследняя находка   /   "+REWARDS[h.loot.back()]
+			for teammate in heroes:
+				if teammate!=id:
+					readout.text += "\nНапарник   /   %d HP" % heroes[teammate].hp
 			for i in 4:
 				skill_buttons[i].disabled = ended or h.points<=0 or i in h.skills or (i>=2 and not i-2 in h.skills)
 				skill_buttons[i].text = ("✓  " if i in h.skills else "")+SKILLS[i]
 	sync_models(foes,visuals,true,dt)
 	sync_models(heroes,avatars,false,dt)
-	if test and wave and h:
+	if test and wave and h and OS.is_debug_build():
 		run_checks(id,h)
 
 func run_checks(id,h):
@@ -415,6 +426,13 @@ func run_checks(id,h):
 			sample.build(index)
 			assert(sample.ropes.size()>=3)
 			sample.free()
+		player.position = Vector3(6.11,2,2)
+		player.step(0.016,7,false,Vector2(0.7,-0.7))
+		player.step(0.016,7,false,Vector2.UP)
+		assert(player.wall_time>0)
+		player.step(0.016,7,true,Vector2.UP)
+		assert(player.velocity.x<0 and player.velocity.y>0)
+		player.push_off = Vector3.ZERO
 		player.position = Vector3(4,3.98,-5)
 		player.attach(arena.ropes)
 		assert(not player.rope.is_empty())
@@ -431,7 +449,7 @@ func run_checks(id,h):
 		buy(2)
 		assert(h.skills.is_empty())
 		buy(0)
-		assert(h.maxhp==180 and h.points==0)
+		assert(h.maxhp==180+15*h.loot.count(3) and h.points==0 and h.loot.size()==1)
 		wave = 5
 		remaining = 0
 		simulate(0.016)
