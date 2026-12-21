@@ -7,11 +7,23 @@ const State = preload("res://state.gd")
 const Kit = preload("res://arsenal.gd")
 const Models = preload("res://models.gd")
 const SKILLS = Kit.PATHS
+var eco = preload("res://economy.gd").new()
+var store_ui = preload("res://exchange.gd").new()
+var phase = "lobby"
+var phase_time = 0.0
+var drops = {}
+var coins = {}
+var drop_id = 0
+var my_data = {}
+var private_tick = 0.0
+var display_gun = ""
 var preview
 var path_choice
 var constructs = {}
 var machines = {}
 var construct_id = 0
+var deployed_shop = false
+var built_test = false
 var roster_ready = false
 var test_slot = 0
 var deployed_in_test = false
@@ -33,8 +45,6 @@ var heroes = {}
 var avatars = {}
 var foes = {}
 var visuals = {}
-var bonus = 0
-const REWARDS = ["", "Клык   +12% урона", "Перо   +10% скорости", "Кора   +15 HP"]
 var boss_pending = false
 var wave = 0
 var remaining = 0
@@ -95,12 +105,12 @@ func _ready():
 	row.add_child(box)
 	box.custom_minimum_size.x = 480
 	box.add_theme_constant_override("separation",5)
-	label(box,"KILL / OR DEAD     α",46,Arena.GOLD)
-	label(box,"01    АРЕНА                 02    СУЩЕСТВО                 03    ОРУЖИЕ      04    ПУТЬ",14,Color("f88365"))
+	label(box,"KILL / OR DEAD    0.2",46,Arena.GOLD)
+	label(box,"Арена, гладиатор, оружие и первый путь",16,Color("f88365"))
 	map_choice = options(box,Arena.NAMES)
 	hero = options(box,Kit.HEROES)
 	hero.item_selected.connect(preview.select)
-	weapon = options(box,Kit.WEAPONS)
+	weapon = options(box,Kit.WEAPONS+["Крюк-кошка"])
 	path_choice = options(box,SKILLS)
 	low = CheckBox.new()
 	low.text = "Экономный режим   /   70% разрешения 3D"
@@ -128,20 +138,24 @@ func _ready():
 	var skills = VBoxContainer.new()
 	panel.add_child(skills)
 	label(skills,"  ЭВОЛЮЦИЯ    /    TAB",23,Arena.GOLD)
-	label(skills,"  +1 путь за волну. Бой продолжается.  ",16)
+	label(skills,"  B лавка     R перезарядка     Shift рывок     E канат  ",16)
+	label(skills,"  Q турель     F поставить     G мост     Enter готов  ",16)
 	for i in SKILLS.size():
 		skill_buttons.append(button(skills,SKILLS[i],learn.bind(i)))
 	button(skills,"Закрыть",toggle)
 	button(skills,"В главное меню",reset)
 	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	panel.hide()
+	hud.add_child(store_ui)
+	store_ui.setup(self)
 	multiplayer.connected_to_server.connect(func(): register.rpc_id(1,hero.selected,weapon.selected,path_choice.selected))
 	multiplayer.connection_failed.connect(failed)
 	multiplayer.server_disconnected.connect(reset)
 	multiplayer.peer_disconnected.connect(remove_hero)
 	hud.visibility_changed.connect(func(): bg.visible = not hud.visible)
 	var args = OS.get_cmdline_user_args()
-	if args:
+	if args and OS.is_debug_build():
+		seed(12212026)
 		test = args[0]
 		if test=="host":
 			map_choice.select(1)
@@ -152,6 +166,10 @@ func _ready():
 			hero.select(test_slot%5)
 			path_choice.select(test_slot%5)
 			start(2)
+		elif test=="layout":
+			preload("res://tests.gd").layout.call_deferred(self,null)
+		elif test=="load":
+			preload("res://tests.gd").load_test.call_deferred(self)
 		elif test=="smoke":
 			start(0)
 
@@ -168,7 +186,7 @@ func failed():
 	info.text = "Не удалось подключиться. Проверьте адрес и порт."
 
 func start(mode):
-	if joining:
+	if joining or playing:
 		return
 	if mode:
 		multiplayer.server_relay = false
@@ -192,11 +210,13 @@ func start(mode):
 	add_hero(1,hero.selected,weapon.selected,path_choice.selected)
 	begin(map_choice.selected,heroes[1].pos)
 	if mode==0:
-		next_wave()
+		start_prep()
 	else:
 		readout.text = "Ждём игроков  •  1/6   •   UDP 27840"
 
 func remove_hero(id):
+	if not multiplayer.is_server():
+		return
 	heroes.erase(id)
 	for key in constructs.keys():
 		if constructs[key].owner==id:
@@ -206,23 +226,28 @@ func add_hero(id,kind,gun,path):
 	var hp = Kit.HP[kind]
 	heroes[id] = {"kind":kind,"gun":gun,"hp":hp,"maxhp":hp,"pos":Vector3(0,0.2,10),"loot":[],"skills":[path],"points":max(0,wave-1),"cool":0.0,"hit":0.0,"deploy":0.0,"hits":0}
 
+	heroes[id].rescue = 0.0
+	eco.init_hero(heroes[id])
+
 @rpc("any_peer","reliable")
 func register(kind:int,gun:int,path:int):
 	var id = multiplayer.get_remote_sender_id()
-	if ended and multiplayer.is_server():
+	if (ended or phase not in ["lobby","prep"]) and multiplayer.is_server():
 		multiplayer.multiplayer_peer.disconnect_peer(id)
 		return
 	if not multiplayer.is_server() or heroes.has(id) or heroes.size()>=6:
 		return
-	if kind<0 or kind>=Kit.HEROES.size() or gun<0 or gun>=Kit.WEAPONS.size() or path<0 or path>=SKILLS.size():
+	if kind<0 or kind>=Kit.HEROES.size() or gun<0 or gun>=eco.START.size() or path<0 or path>=SKILLS.size():
 		return
 	add_hero(id,kind,gun,path)
 	heroes[id].pos.x = [0,-2,2,-4,4,0][heroes.size()-1]
 	if heroes.size()==6:
 		heroes[id].pos.z = 13
 	begin.rpc_id(id,map_choice.selected,heroes[id].pos)
+	send_profile(id)
 	if test=="host" and heroes.size()==6:
-		next_wave()
+		start_prep()
+		start_fight()
 
 @rpc("authority","reliable")
 func begin(index,spawn_point):
@@ -247,26 +272,50 @@ func toggle():
 	panel.visible = menu_open
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if menu_open else Input.MOUSE_MODE_CAPTURED
 
-func _unhandled_input(event):
+func _input(event):
 	if not playing or ended:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode==KEY_ENTER and multiplayer.is_server() and wave==0 and heroes.size()>=2:
-			next_wave()
-		elif event.keycode in [KEY_ESCAPE,KEY_TAB]:
-			toggle()
-		elif not menu_open and event.keycode==KEY_SPACE:
-			jumping = true
-		elif not menu_open and event.keycode==KEY_Q:
-			if multiplayer.is_server():
-				deploy()
+		var k = event.physical_keycode if event.physical_keycode else event.keycode
+		if event.keycode==KEY_ENTER:
+			request("ready")
+			get_viewport().set_input_as_handled()
+		elif k==KEY_B:
+			open_shop(not store_ui.visible)
+		elif k in [KEY_ESCAPE,KEY_TAB]:
+			if store_ui.visible:
+				open_shop(false)
 			else:
-				deploy.rpc_id(1)
-		elif not menu_open and event.keycode==KEY_E:
-			player.attach(arena.ropes)
-	if event is InputEventMouseMotion and not menu_open:
-		player.rotate_y(-event.relative.x*0.0026)
-		player.eye.rotation.x = clamp(player.eye.rotation.x-event.relative.y*0.0026,-1.5,1.5)
+				toggle()
+			get_viewport().set_input_as_handled()
+		elif not menu_open and not store_ui.visible:
+			match k:
+				KEY_SPACE: jumping = true
+				KEY_Q:
+					if multiplayer.is_server():
+						deploy()
+					else:
+						deploy.rpc_id(1)
+				KEY_E: player.attach(arena.ropes)
+				KEY_R: request("reload")
+				KEY_F: request("place")
+				KEY_G: request("bridge")
+				KEY_SHIFT:
+					if player.dash_count>0 and player.dash_max>0:
+						player.push_off = -player.basis.z*21
+						player.dash_count -= 1
+						if personal() and n(personal(),"UN-029"):
+							player.float_time = 1
+	if menu_open or store_ui.visible:
+		return
+	if event is InputEventMouseMotion:
+		player.rotate_y(-event.relative.x*.0026)
+		player.eye.rotation.x = clamp(player.eye.rotation.x-event.relative.y*.0026,-1.5,1.5)
+	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
+		if multiplayer.is_server():
+			grapple(-player.eye.global_basis.z)
+		else:
+			grapple.rpc_id(1,-player.eye.global_basis.z)
 
 func learn(index):
 	if multiplayer.is_server():
@@ -284,67 +333,543 @@ func buy(index:int):
 	h.points -= 1
 	h.skills.append(index)
 
-func next_wave():
-	wave += 1
-	remaining = (6+wave*2)+4*(heroes.size()-1)
-	if wave in [3,5]:
-		boss_pending = true
-	spawn_timer = 1.0
-	if wave>1:
-		bonus = randi_range(1,3)
-		for h in heroes.values():
-			h.loot.append(bonus)
-			if bonus==3:
-				h.maxhp += 15
-			h.points += 1
-			h.hp = min(h.maxhp,h.hp+35)
-		spawn_timer = 6.0
+func phase_name():
+	return {"lobby":"Сбор","prep":"Подготовка","fight":"Бой","shop":"Лавка","end":"Финал"}[phase]
 
-@rpc("any_peer","call_remote","unreliable_ordered",1)
-func pose(pos:Vector3):
-	var id = multiplayer.get_remote_sender_id()
-	if multiplayer.is_server() and heroes.has(id) and pos.is_finite() and pos.length()<55 and heroes[id].hp>0:
-		heroes[id].pos = pos
+func open_shop(show_it):
+	menu_open = false
+	panel.hide()
+	store_ui.visible = show_it
+	store_ui.signature = ""
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if show_it else Input.MOUSE_MODE_CAPTURED
 
-@rpc("any_peer","call_remote","unreliable",2)
-func shoot(aim:Vector3):
-	if not multiplayer.is_server() or ended or not aim.is_finite() or aim.is_zero_approx():
+func request(action,i=0):
+	if multiplayer.is_server():
+		order(action,i)
+	else:
+		order.rpc_id(1,action,i)
+
+@rpc("any_peer","reliable")
+func order(action:String,i:int):
+	if not multiplayer.is_server() or ended:
 		return
 	var id = max(1,multiplayer.get_remote_sender_id())
 	var h = heroes.get(id)
-	if not h or h.hp<=0 or h.cool>0:
+	if not h:
 		return
-	h.cool = Kit.DELAY[h.gun]
+	h.message = ""
+	if action=="ready":
+		if phase=="lobby" and id==1 and heroes.size()>1:
+			start_prep()
+		elif phase in ["prep","shop"]:
+			h.ready = not h.ready
+			h.message = "Готовность подтверждена" if h.ready else "Готовность отменена"
+	elif action=="select" and i>=0 and i<min(h.places,h.build.size()):
+		h.selected = i
+		h.stamp += 1
+	elif action=="bridge":
+		deploy_bridge(id)
+	elif action=="place":
+		place(id)
+	elif action=="reload" and phase=="fight" and h.hp>0:
+		var t = h.triggers[0]
+		if t.ammo<t.mag and t.loading<=0:
+			if n(h,"MO-019") and h.hp>5:
+				h.hp -= 5
+				t.ammo = t.mag
+			else:
+				reload_weapon(h,t)
+	elif action=="inspect" and i>=0 and i<h.bag.size():
+		h.message = eco.item(h.bag[i]).effect
+	elif phase=="shop" and not h.ready:
+		match action:
+			"buy": h.message = eco.purchase(h,i)
+			"roll": h.message = eco.roll(h,wave+1)
+			"merge": h.message = eco.upgrade(h,i)
+			"sell": h.message = eco.sell(h,i)
+			"train": eco.train(h,i)
+			"path":
+				if i>=0 and i<5 and h.points>0 and i not in h.skills:
+					h.skills.append(i)
+					h.points -= 1
+			"equip":
+				if i>=0 and i<h.bag.size() and eco.item(h.bag[i]).weapon:
+					h.main = h.bag[i]
+					eco.rebuild(h)
+			"lock":
+				if i in h.locks:
+					h.locks.erase(i)
+				elif i>=0 and i<h.offers.size() and h.offers[i] and h.locks.size()<1+n(h,"EC-005"):
+					h.locks.append(i)
+			"convert":
+				if n(h,"EC-017") and h.dna>=20 and not h.flags.has("convert"):
+					h.dna -= 20
+					h.fund += 8
+					h.flags.convert = true
+			"swap":
+				if n(h,"EC-020") and not h.flags.has("swap"):
+					for k in h.offers.size():
+						if h.offers[k] and k not in h.locks:
+							h.offers[k] = eco.pools[eco.rank(h.offers[k])].pick_random()
+							h.flags.swap = true
+							break
+			"scrap":
+				if n(h,"UN-016") and not h.flags.has("scrap") and i>=0 and i<h.bag.size() and eco.item(h.bag[i]).weapon and h.gear.size()>1:
+					eco.erase(h,i)
+					h.steel += 2
+					h.flags.scrap = true
+					eco.rebuild(h)
+	send_profile(id)
+
+func send_profile(id):
+	if id!=1 and network and id in multiplayer.get_peers():
+		var data = heroes[id].duplicate(true)
+		for field in ["paid","aim","bars","flags","fire","idle","regen","clock","cash_rate","dna_rate","threat"]:
+			data.erase(field)
+		profile.rpc_id(id,data,phase,wave)
+
+@rpc("authority","reliable")
+func profile(data,stage,num):
+	my_data = data
+	wave = num
+	change_phase(stage)
+
+func change_phase(stage):
+	if phase==stage:
+		return
+	phase = stage
+	jumping = false
+	if stage!="end" and playing and not ended:
+		open_shop(stage=="shop")
+	if stage=="shop":
+		store_ui.change(0)
+	if multiplayer.is_server():
+		for id in heroes:
+			send_profile(id)
+
+func start_prep():
+	wave += 1
+	phase_time = 30 if wave in [1,3,5] else 20
+	for h in heroes.values():
+		h.ready = false
+		h.score = 0.0
+		h.kills = 0
+		h.damage = 0
+		h.love = -50*n(h,"TR-019")
+		h.idle = 0
+		h.message = ""
+		h.flags.clear()
+		h.bars = [[],[]]
+		h.timers.clear()
+		h.deploy = 0
+		h.shield = h.maxshield
+		h.hook = 0
+		h.fire = false
+		h.rescue = 0.0
+		h.hook = 0.0
+		h.clock = 0.0
+		h.reward = false
+		h.stamp += 1
+	for key in constructs.keys():
+		var d = constructs[key]
+		if not d.has("slot") or not heroes.has(d.owner) or d.slot>=min(heroes[d.owner].places,heroes[d.owner].build.size()) or heroes[d.owner].build[d.slot]!=d.code:
+			constructs.erase(key)
+		else:
+			d.delay = 0
+			d.hp = 100
+	change_phase("prep")
+
+func start_fight():
+	for h in heroes.values():
+		h.ready = false
+		h.fire = false
+	remaining = (6+wave*2)+4*(heroes.size()-1)
+	boss_pending = wave in [3,5]
+	spawn_timer = 0.6
+	change_phase("fight")
+
+func end_wave():
+	var left = 0
+	for drop in drops.values():
+		left += drop.amount
+	drops.clear()
+	eco.distribute(heroes,left)
+	for h in heroes.values():
+		h.message = "Вклад %d   /   Убийства %d   /   Урон %d   /   Доля остатка +%d   /   Любовь %d"%[h.score,h.kills,h.damage,h.award,h.love]
+		h.fire = false
+		if wave==5:
+			continue
+		h.flags.clear()
+		h.fund += min(20,max(0,floori(h.fund*.05)))*n(h,"EC-010")
+		h.points += 1
+		h.hp = min(h.maxhp,h.hp+35)
+		h.bonus_hp -= 10*n(h,"CU-010")
+		h.rolls = 0
+		h.ready = false
+		eco.rebuild(h)
+		eco.roll(h,wave+1,true)
+	if wave==5:
+		for id in heroes:
+			send_profile(id)
+		finish(true)
+	else:
+		change_phase("shop")
+
+func update_phase(dt):
+	if phase=="fight":
+		simulate(dt)
+		return
+	if phase not in ["shop","prep"]:
+		return
+	var ready_count = 0
+	for h in heroes.values():
+		if h.ready:
+			ready_count += 1
+	if phase=="prep":
+		phase_time -= dt
+		for h in heroes.values():
+			h.hook -= dt
+		if phase_time<=0 or ready_count==heroes.size():
+			start_fight()
+	elif ready_count==heroes.size():
+		start_prep()
+
+func n(h,id):
+	return h.counts.get(id,0)
+
+func love(h,value):
+	h.love = clamp(h.love+roundi(value*((1+.1*n(h,"BO-012")+.5*n(h,"TR-011")-.2*n(h,"TR-032")+.35*n(h,"TR-033")-.2*n(h,"TR-041")) if value>0 else 1+n(h,"TR-011"))),-100,100)
+	if h.love==100 and not h.reward:
+		h.reward = true
+		h.fund += 15*n(h,"EC-018")
+		if n(h,"UN-019"):
+			for id in ["BO-001","BO-002","BO-003","BO-004","BO-005"]:
+				if eco.room(h,eco.key(id)):
+					h.bag.append(eco.key(id))
+					h.paid.append(0)
+					break
+
+func drop_loot(pos,amount):
+	var hit = get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(pos,pos-Vector3.UP*50,1,[player.get_rid()]))
+	if hit:
+		pos = hit.position+Vector3.UP*0.45
+	for d in drops.values():
+		if pos.distance_squared_to(d.pos)<2.25 or drops.size()>=48:
+			d.amount += amount
+			return
+	drop_id += 1
+	drops[drop_id] = {"pos":pos,"amount":amount,"kind":0}
+
+func collect():
+	for key in drops.keys():
+		var d = drops[key]
+		var winner
+		var distance = INF
+		for h in heroes.values():
+			var dist = h.pos.distance_to(d.pos)
+			if h.hp>0 and dist<distance and dist<=h.radius:
+				winner = h
+				distance = dist
+		if winner:
+			winner.fund += roundi(d.amount*winner.cash_rate)
+			drops.erase(key)
+
+func place(id):
+	var h = heroes[id]
+	if phase!="prep" and not (phase=="fight" and ((n(h,"UN-022") and not h.flags.has("moved")) or (n(h,"UN-021") and not h.flags.has("repair")))):
+		return
+	if h.selected>=min(h.places,h.build.size()):
+		h.message = "Купите установку в лавке"
+		return
+	var pos = h.pos+Vector3.UP*0.8
+	for k in constructs.keys():
+		var d = constructs[k]
+		if d.owner==id and d.get("slot",-1)==h.selected:
+			constructs.erase(k)
+	if phase=="fight":
+		if n(h,"UN-022") and not h.flags.has("moved"):
+			h.flags.moved = true
+		else:
+			h.flags.repair = true
+	construct_id += 1
+	var code = h.build[h.selected]
+	constructs[construct_id] = {"kind":2,"pos":pos,"owner":id,"slot":h.selected,"time":9999.0,"delay":0.0,"code":code}
+	h.message = "Установлено • "+eco.title(code)
+
+func reload_weapon(h,t):
+	var row = eco.item(t.code)
+	t.loading = row.reload*max(.15,1-.15*n(h,"MO-012")+.3*n(h,"TR-036"))/max(.25,1+.005*h.stats[1]+.06*n(h,"BO-040"))
+	t.wait = 0.0
+	if t.ammo==0:
+		h.hp = max(1,h.hp-4*n(h,"CU-012"))
+		if n(h,"MO-017"):
+			for key in foes.keys():
+				if foes[key].pos.distance_to(h.pos)<4:
+					hurt(key,25,heroes.find_key(h))
+
+func weapons_tick(h,id,dt):
+	for index in min(h.slots,h.triggers.size()):
+		var t = h.triggers[index]
+		t.wait -= dt
+		if t.loading>0:
+			t.loading -= dt
+			if t.loading<=0:
+				t.ammo = t.mag
+			continue
+		if t.wait>0 or h.hp<=0:
+			continue
+		var manual = index==0 and not n(h,"CU-002")
+		if manual and not h.fire:
+			continue
+		var aim = h.aim
+		var origin = h.pos+Vector3.UP*1.55
+		if not manual:
+			var best = eco.item(t.code).reach*(1+.1*n(h,"MO-025"))
+			var target = null
+			for enemy in foes.values():
+				var dist = enemy.pos.distance_to(origin)
+				if dist<best and visible_from(origin,enemy.pos):
+					target = enemy
+					best = dist
+			if not target:
+				t.wait = .15
+				continue
+			aim = (target.pos-origin).normalized()
+		fire_weapon(id,h,t,aim,manual)
+
+func fire_weapon(id,h,t,aim,manual):
+	var code = t.code
+	var tag = code.left(6)
+	var row = eco.item(code)
+	var melee = row.mag==0
+	var magic = tag.begins_with("MA")
+	var bullet = tag.begins_with("FI")
+	var haste = 1.0-.12*n(h,"TR-026")-.1*n(h,"TR-049")
+	if melee:
+		haste += .005*h.stats[0]+.06*n(h,"BO-027")+.08*n(h,"MO-028")+.25*n(h,"TR-027")
+	else:
+		haste += .005*h.stats[1]+.4*n(h,"TR-014")+.6*n(h,"CU-012")
+	t.seq += 1
+	t.wait = row.interval/max(.25,haste-.1*n(h,"TR-007"))
+	if tag=="FI-007" and t.mag-t.ammo>15:
+		t.wait *= .5
+	var first = t.ammo==t.mag
+	var last = t.ammo==1
+	if t.mag and randf()>=.15*n(h,"MO-018"):
+		t.ammo -= 1
+		if t.ammo==0:
+			reload_weapon(h,t)
 	var origin = h.pos+Vector3.UP*1.55
 	var targets = []
-	aim = aim.normalized()
+	var spread = .82 if melee else (.19 if tag in ["FI-005","FI-012","FI-016"] else .025)
+	if bullet and tag!="FI-003":
+		spread += .005*n(h,"MO-024")
+	var phase_shot = bullet and randf()<.25*n(h,"MO-010")
+	if bullet and randf()<.1*n(h,"MO-008"):
+		spread += .26
+	var reach = row.reach*(1+.1*n(h,"MO-025")+.4*n(h,"TR-035"))
+	if n(h,"CU-013"):
+		reach = min(reach,8)
 	for key in foes:
-		var enemy = foes[key]
-		var offset = enemy.pos-origin
-		var distance = offset.length()
-		var radius = 1.65 if enemy.kind>=6 else 0.68
-		if distance>Kit.REACH[h.gun] or (distance>0.8 and offset.dot(aim)<=0):
+		var e = foes[key]
+		var offset = e.pos-origin
+		var dist = offset.length()
+		if dist>reach or (dist>.8 and offset.dot(aim)<=0):
 			continue
-		if offset.cross(aim).length()>radius+distance*Kit.SPREAD[h.gun]:
+		if offset.cross(aim).length()>(1.65 if e.kind>=6 else .68)+dist*spread:
 			continue
-		if visible_from(origin,enemy.pos):
-			targets.append([distance,key])
-	targets.sort_custom(func(a,b): return a[0]<b[0])
-	if targets.is_empty():
+		if phase_shot or visible_from(origin,e.pos):
+			targets.append([dist,key])
+	if not targets:
 		return
+	targets.sort_custom(func(a,b):return a[0]<b[0])
 	h.hits += 1
-	var power = Kit.damage(h)
-	if 2 in h.skills and 4 in h.skills and h.hp>4:
-		h.hp -= 4
-	if h.gun==6:
-		h.hp = min(h.maxhp,h.hp+5)
-	var first = foes[targets[0][1]].pos
-	for i in min(Kit.LIMIT[h.gun],targets.size()):
-		hurt(targets[i][1],power,id)
-	if h.gun==5 or (h.gun in [3,4] and 2 in h.skills and 3 in h.skills):
+	var power = float(eco.scale(h,code))
+	if melee:
+		power *= 1+.1*n(h,"BO-018")-.15*n(h,"TR-027")+.9*n(h,"CU-013")+(.4 if 3 in h.skills else 0)
+	elif bullet:
+		power *= 1+.08*n(h,"BO-019")+.3*n(h,"TR-008")-.25*n(h,"TR-014")-.15*n(h,"TR-035")+(.3 if 1 in h.skills else 0)
+	if magic:
+		power *= 1+.1*n(h,"BO-020")+.5*n(h,"TR-018")
+	else:
+		power *= 1-.3*n(h,"TR-018")
+	if tag.begins_with("TE"):
+		power *= 1+.35*n(h,"TR-005")-.2*n(h,"TR-047")
+	if 2 in h.skills:
+		power += 12
+		if 4 in h.skills and h.hp>4:
+			power += 18
+			h.hp -= 4
+	power *= 1+h.extra+.4*n(h,"TR-006")-.15*n(h,"TR-016")+n(h,"CU-001")+.8*n(h,"CU-007")-.25*n(h,"CU-011")+.5*n(h,"CU-015")*sign(h.love)+.005*max(0,-h.love)*n(h,"UN-014")
+	if manual:
+		power *= 1-.1*n(h,"TR-039")
+	if t.mag and last and n(h,"MO-015"):
+		power *= 3
+	if (first and t.mag and n(h,"MO-016")) or randf()<.05+.005*h.stats[4]+.05*n(h,"BO-009")+.15*n(h,"TR-007")+.5*n(h,"CU-005"):
+		power *= 1.5+.45*n(h,"TR-026")+(.6 if tag=="FI-002" else 0)
+	if t.mag:
+		power *= (1+n(h,"MO-020"))*(1-.2*n(h,"MO-020"))
+	if (manual and t.seq%5==0 and n(h,"UN-003")) or randf()<.1*n(h,"MO-023"):
+		power *= 2
+	var point = foes[targets[0][1]].pos
+	var range_hit = targets[0][0]
+	var limit = (5 if melee else 1)+n(h,"MO-022")
+	var splash = 0.0
+	match tag:
+		"ME-004": limit = 8
+		"ME-006": limit = 3
+		"ME-007": power *= 1.3 if t.seq>10 else 1.0
+		"FI-001": power *= 1.4 if first else 1.0
+		"FI-005","FI-012","FI-016": limit += 2
+		"FI-006": power *= 1+.05*min(8,floori(range_hit/10))
+		"FI-008": splash = 4
+		"FI-009": limit += 1
+		"FI-010": limit += 3
+		"FI-014": splash = 3
+		"FI-020": power *= 1+max(0,h.love)*.01
+		"MA-004":
+			if h.hp>3:
+				h.hp -= 3
+			else:
+				power *= .5
+		"MA-005","TE-004": splash = 5
+		"MA-010": heal(h,5)
+		"MA-012": power *= 2 if t.seq%4==0 else 1
+		"TE-002": splash = 1.5
+		"TE-005": limit += 4
+		"TE-008": limit += 4
+		"BI-010":
+			var enemy = foes[targets[0][1]]
+			if enemy.kind<6 and enemy.hp<Kit.HEALTH[enemy.kind]*.1:
+				power += enemy.hp
+	if tag=="TE-010":
+		for d in constructs.values():
+			if d.owner==id and d.pos.distance_to(h.pos)<8:
+				d.time += .25
+	if tag=="ME-005" and point.z<h.pos.z and h.movement:
+		power *= 1.6
+	if tag=="ME-011" and h.flags.get("counter",false):
+		h.flags.counter = false
+		power *= 2
+	if tag=="TE-003" and foes[targets[0][1]].kind in [2,6]:
+		power *= 2
+	if tag=="TE-009":
+		if h.flags.get("resonance",-1)==targets[0][1]:
+			power *= 1.4
+		h.flags.resonance = targets[0][1]
+	if tag=="TE-007" and cooldown(h,"pulse",5):
+		h.flags.pulse = h.clock+1
+	if tag=="MA-014":
+		h.flags.dampen = h.clock+2
+	if tag=="MA-013":
+		power *= 1+min(.5,floori((t.mag-t.ammo)*row.interval)*.1)
+	if tag=="MA-015" and t.seq%5==0:
+		power += max(0,foes[targets[0][1]].burn)*5
+	if tag=="FI-019" and t.seq%3==0:
+		power += 12
+	if tag=="BI-004" and h.kills>=h.flags.get("souls",0)+5:
+		h.flags.souls = h.kills
+		power += 120
+		splash = 4
+	if tag=="BI-008":
+		h.flags.puddle = point
+		h.flags.pool = h.clock+4
+	if tag=="BI-009":
+		limit = 3
+		power /= min(3,targets.size())
+	var aoe = tag=="MA-009" or (melee and 2 in h.skills and 3 in h.skills)
+	for i in min(limit,targets.size()):
+		var key = targets[i][1]
+		if not foes.has(key):
+			continue
+		var enemy = foes[key]
+		if tag in ["ME-004","ME-013","ME-015","FI-013","ST-021"]:
+			enemy.stun = .6*(1+.2*n(h,"MO-027"))
+		if tag in ["ME-001","MA-011"]:
+			enemy.pos += aim*2*(1+.12*n(h,"BO-033")+.6*n(h,"TR-046"))
+		if tag in ["BI-001","FI-017"]:
+			enemy.pos = enemy.pos.move_toward(origin,3)
+		if tag=="FI-016" and targets[i][0]<5:
+			power *= 1.35
+		if tag in ["ME-012","MA-001","BI-002","BI-006","MA-002"] or (melee and randf()<.15*n(h,"MO-026")):
+			apply_status(enemy,{"MA-001":1,"MA-002":2,"BI-002":4,"BI-006":5}.get(tag,7),id)
+		if bullet:
+			ammo_effects(id,key)
+		if tag=="FI-018" or n(h,"UN-002"):
+			h.flags.mark = key
+		if tag=="MA-002":
+			power *= 1+.45*n(h,"TR-028")-.3*n(h,"TR-029")
+			if t.seq%3==0:
+				enemy.stun = 1.0
+		if tag=="MA-008":
+			enemy.weak = 3.0
+		if tag=="ME-014":
+			enemy.acid = 3.0
+		hurt(key,power,id)
+		if not foes.has(key):
+			if tag=="ME-009":
+				heal(h,3)
+			if tag=="MA-006":
+				make_device(id,1,point)
+			if tag=="BI-005" or (melee and n(h,"UN-007")):
+				splash = 2
+		if tag=="BI-007" and t.seq%3==0:
+			h.shield = min(h.maxshield+24,h.shield+4)
+	if tag=="MA-003" or n(h,"MO-021") or tag in ["BI-003","FI-015"]:
+		var jumps = 3+n(h,"MO-030") if tag=="MA-003" else 2 if tag in ["BI-003","FI-015"] else n(h,"MO-021")
 		for key in foes.keys():
-			if foes[key].pos.distance_to(first)<5 and visible_from(first,foes[key].pos):
-				hurt(key,24,id)
+			if jumps and foes[key].pos.distance_to(point)<7 and key!=targets[0][1]:
+				power *= .7
+				hurt(key,power,id)
+				jumps -= 1
+	if aoe or splash or tag=="ME-010":
+		for key in foes.keys():
+			var enemy = foes[key]
+			if tag in ["ME-010","MA-005","TE-004"] and enemy.pos.distance_to(point)<6:
+				enemy.pos = enemy.pos.move_toward(point,3)
+			if enemy.pos.distance_to(point)<max(5 if aoe else 0,splash)*(1+.08*n(h,"BO-034")+.12*n(h,"MO-029")*int(magic)):
+				if aoe or key!=targets[0][1]:
+					hurt(key,24 if aoe else power,id)
+
+func apply_status(enemy,type,id):
+	var h = heroes[id]
+	enemy.source = id
+	match type:
+		1: enemy.burn = 3.0
+		2: enemy.frost = 2.0*(1+.12*n(h,"BO-028"))
+		4: enemy.acid = 4.0
+		5: enemy.poison = 5.0*(1+.12*n(h,"BO-030"))
+		7: enemy.bleed = 4.0
+
+func ammo_effects(id,key):
+	var h = heroes[id]
+	var e = foes[key]
+	for i in range(1,10):
+		var stacks = n(h,"MO-%03d"%i)
+		if not stacks or randf()>=[0,.2,.2,.15,.2,.25,.1,.2,0,.1][i]*stacks:
+			continue
+		if i in [3,6]:
+			for other in foes.keys():
+				if other!=key and foes.has(other) and foes[other].pos.distance_to(e.pos)<(2 if i==6 else 5):
+					hurt(other,12 if i==3 else .3*eco.scale(h,h.main),id)
+					if i==3:
+						break
+		elif i==9:
+			e.pos = e.pos.move_toward(h.pos,2)
+		else:
+			apply_status(e,i,id)
+
+func heal(h,amount):
+	if h.hp>0:
+		var old = h.hp
+		h.hp = min(h.maxhp,h.hp+roundi(amount*(1+.1*n(h,"BO-025")+.4*n(h,"TR-037"))))
+		if n(h,"UN-018") and h.hp>old:
+			var partner
+			for member in heroes.values():
+				if member!=h and member.hp>0 and not n(member,"CU-007") and (not partner or member.pos.distance_to(h.pos)<partner.pos.distance_to(h.pos)):
+					partner = member
+			if partner:
+				partner.hp = min(partner.maxhp,partner.hp+roundi((h.hp-old)*.25))
 
 func visible_from(origin,target):
 	var ray = PhysicsRayQueryParameters3D.create(origin,target,1,[player.get_rid()])
@@ -353,41 +878,86 @@ func visible_from(origin,target):
 func spawn(kind,pos):
 	serial += 1
 	var hp = Kit.HEALTH[kind]*(1.0+(heroes.size()-1)*(0.65 if kind>=6 else 0.12))
-	foes[serial] = {"kind":kind,"pos":pos,"hp":hp,"timer":3.0}
+	foes[serial] = {"kind":kind,"pos":pos,"hp":hp,"timer":3.0,"stun":0.0,"acid":0.0,"frost":0.0,"weak":0.0,"poison":0.0,"burn":0.0,"bleed":0.0,"source":0,"dot":0.0,"mark":0.0}
 
 func hurt(key,power,id):
-	if not foes.has(key):
+	if not foes.has(key) or not heroes.has(id):
 		return
-	var enemy = foes[key]
-	enemy.hp -= power
-	if enemy.hp>0:
+	var e = foes[key]
+	var h = heroes[id]
+	var damage = power*(1+(.35 if e.kind>=6 else -.15)*n(h,"TR-043"))
+	if e.acid>0:
+		damage *= 1.18
+	if e.kind==2 and h.main.left(6) not in ["ME-008","MA-007","TE-006","TE-001"]:
+		damage *= .75+.1*n(h,"TR-049")
+	if e.mark>0:
+		damage *= 1.08
+	if e.kind>=6 and n(h,"UN-025"):
+		e.mark = 2.0
+	var actual = min(e.hp,max(1,roundi(damage)))
+	h.score += actual
+	h.damage += actual
+	h.idle = 0
+	h.regen += actual*max(0,.02*n(h,"BO-031")+.1*n(h,"TR-013")-.03*n(h,"TR-037")+.3*n(h,"CU-003"))
+	e.hp -= actual
+	if e.hp>0:
 		return
 	foes.erase(key)
-	var h = heroes[id]
+	var special = int(h.movement>0)+int(h.hp<=h.maxhp*.1)
+	h.kills += 1
+	if e.kind==5:
+		h.fund += 2*n(h,"EC-015")
+		h.flags.elites = h.flags.get("elites",0)+1
+		if h.flags.elites<=5:
+			h.fund += 3*n(h,"EC-016")
+	h.score += 10+special*5
+	love(h,(20 if e.kind>=6 else 2)+special*4)
+	if h.kills%8==0 and n(h,"DF-011"):
+		h.shield = min(h.maxshield+36,h.shield+12)
+	if n(h,"UN-028") and h.kills==10 and h.clock<=5:
+		love(h,25)
+	if n(h,"UN-030") and cooldown(h,"void",20):
+		for enemy in foes.values():
+			if enemy.pos.distance_to(e.pos)<8:
+				enemy.pos = enemy.pos.move_toward(e.pos,5)
+	if e.burn>0 and n(h,"MO-001")>=5:
+		for enemy in foes.values():
+			if enemy.pos.distance_to(e.pos)<3:
+				apply_status(enemy,1,id)
+				break
+	for other in heroes.values():
+		var factor = 1+.5*special if h==other else .6
+		other.dna += max(1,roundi([3,1,5,3,5,5,50,100][e.kind]*factor*other.dna_rate))
+	drop_loot(e.pos,[10,6,16,12,15,16,65,100][e.kind])
 	if h.kind==4:
-		h.hp = min(h.maxhp,h.hp+4)
-	if 4 in h.skills:
-		make_device(id,1,enemy.pos)
-	if enemy.kind==4 and foes.size()<46:
+		heal(h,4)
+	if 4 in h.skills or (n(h,"UN-012") and randf()<.1):
+		make_device(id,1,e.pos)
+	if e.kind==4 and foes.size()<46:
 		for side in [-1,1]:
-			spawn(1,enemy.pos+Vector3.RIGHT*side)
+			spawn(1,e.pos+Vector3.RIGHT*side)
 
 func make_device(id,kind,pos):
-	for key in constructs.keys():
+	var h = heroes[id]
+	var matching = []
+	for key in constructs:
 		var old = constructs[key]
 		if old.owner==id and old.kind==kind:
-			constructs.erase(key)
+			matching.append(key)
+	var limit = 1 if kind==0 else 1+2*n(h,"TR-031")+2*n(h,"CU-011")+n(h,"UN-012")
+	if matching.size()>=limit:
+		constructs.erase(matching.front())
 	construct_id += 1
-	constructs[construct_id] = {"kind":kind,"pos":pos,"owner":id,"time":10.0 if kind==0 else 6.0,"delay":0.0}
+	constructs[construct_id] = {"kind":kind,"pos":pos,"owner":id,"time":10.0 if kind==0 else 6.0*(1+.1*n(h,"BO-039")),"delay":0.0}
 
 @rpc("any_peer","reliable")
 func deploy():
 	var id = max(1,multiplayer.get_remote_sender_id())
 	var h = heroes.get(id)
-	if not multiplayer.is_server() or not h or ended or h.hp<=0 or h.deploy>0 or 0 not in h.skills:
+	if not multiplayer.is_server() or not h or phase!="fight" or ended or h.hp<=0 or h.deploy>0 or 0 not in h.skills:
 		return
-	make_device(id,0,h.pos+Vector3.UP*0.8)
-	h.deploy = 12.0
+	make_device(id,0,h.pos+Vector3.UP*.8)
+	h.deploy = 12.0/max(.3,1+.003*h.stats[2]+.05*n(h,"BO-032"))
 
 func update_devices(dt):
 	for key in constructs.keys():
@@ -396,36 +966,335 @@ func update_devices(dt):
 		var d = constructs[key]
 		var h = heroes.get(d.owner)
 		d.time -= dt
-		if not h or h.hp<=0 or d.time<=0:
+		if not h or d.time<=0 or (d.has("slot") and d.get("hp",100)<=0):
 			constructs.erase(key)
 			continue
 		if d.kind==1:
-			d.pos = h.pos+Vector3(1,1.8,0)
+			d.pos = h.pos+Vector3(cos(key*2.4),1.85,sin(key*2.4))
 		d.delay -= dt
 		if d.delay>0:
 			continue
-		d.delay = 0.38 if d.kind==0 else 0.65
-		var closest = 18.0
-		var target = -1
+		var tag = d.get("code","").left(6)
+		var reach = 18
+		var power = 18.0*max(.1,1+.02*h.stats[2])
+		d.delay = .38 if d.kind==0 else .65
+		if tag:
+			var row = eco.item(d.code)
+			d.delay = row.interval
+			reach = row.reach
+			power = eco.scale(h,d.code)
+			if d.slot==0 and n(h,"UN-026"):
+				power *= 1.4
+		power *= (1+.1*n(h,"BO-017")-.2*n(h,"TR-031")) if d.kind==1 else (1+.1*n(h,"BO-016")+.35*n(h,"TR-005"))
+		if h.kind==3 and d.kind!=1:
+			power *= 1.5
+		if 0 in h.skills and 4 in h.skills:
+			power *= 1.5
+		if tag=="ST-022":
+			for other in constructs.values():
+				if other.has("hp") and other.hp<100 and other.pos.distance_to(d.pos)<reach:
+					other.hp = min(100,other.hp+power)
+		if tag in ["ST-009","ST-010","ST-011","ST-016","ST-017","ST-022","ST-025"]:
+			var weakest = null
+			for member in heroes.values():
+				if member.pos.distance_to(d.pos)>reach or n(member,"CU-007"):
+					continue
+				if tag=="ST-010":
+					member.shield = max(member.shield,roundi(power))
+					member.timers.barrier = 6.0
+				elif tag=="ST-011":
+					member.extra = power*.01
+					member.timers.boost = 1.2
+				elif tag=="ST-025" and member.hp<=0:
+					member.rescue += power*.03
+				elif member.hp>0 and (not weakest or member.maxhp-member.hp>weakest.maxhp-weakest.hp):
+					weakest = member
+			if tag in ["ST-009","ST-022"] and weakest:
+				var prior = weakest.hp
+				heal(weakest,power*(.5 if tag=="ST-022" else 1))
+				if weakest!=h:
+					h.score += (weakest.hp-prior)*2
+			elif tag=="ST-016" and h.kills>d.get("used",0):
+				h.fund += roundi(power)
+				d.used = h.kills
+			continue
+		if tag=="ST-015":
+			var taken = 0
+			for drop in drops.keys():
+				if drops[drop].pos.distance_to(d.pos)<reach and taken<power:
+					h.fund += drops[drop].amount
+					drops.erase(drop)
+					taken += 1
+			continue
+		var targets = []
 		for enemy in foes:
 			var dist = foes[enemy].pos.distance_to(d.pos)
-			if dist<closest and visible_from(d.pos,foes[enemy].pos):
-				closest = dist
-				target = enemy
-		if target!=-1:
-			var power = 18.0
-			if d.kind==0 and h.kind==3:
-				power *= 1.5
-			if 0 in h.skills and 4 in h.skills:
-				power *= 1.5
-			hurt(target,power,d.owner)
+			if dist<=reach and visible_from(d.pos,foes[enemy].pos):
+				if tag=="ST-004" and foes[enemy].kind>=5 or h.flags.get("mark",-1)==enemy:
+					dist -= 100
+				targets.append([dist,enemy])
+		if not targets:
+			d.delay = .22
+			continue
+		targets.sort_custom(func(a,b):return a[0]<b[0])
+		var target = targets[0][1]
+		var point = foes[target].pos
+		if tag in ["ST-014","ST-018","ST-019"]:
+			make_device(d.owner,1,d.pos)
+			constructs[construct_id].power = power
+			continue
+		if d.kind==1:
+			power = d.get("power",power)*(1+.25*n(h,"TR-039"))
+		if tag in ["ST-003","ST-013","ST-020","ST-024"]:
+			for other in foes.keys():
+				if other!=target and foes[other].pos.distance_to(point)<4:
+					hurt(other,power,d.owner)
+		var cap = 4 if tag in ["ST-005","ST-007","ST-012","ST-021","ST-023"] else 1
+		for i in min(cap,targets.size()):
+			var idx = targets[i][1]
+			if not foes.has(idx):
+				continue
+			if tag in ["ST-001","ST-002","ST-004"] or d.kind==0:
+				ammo_effects(d.owner,idx)
+			if tag in ["ST-005","ST-006","ST-008"]:
+				apply_status(foes[idx],{"ST-005":1,"ST-006":2,"ST-008":4}[tag],d.owner)
+			if tag=="ST-012":
+				foes[idx].pos = foes[idx].pos.move_toward(d.pos,4)
+			if tag in ["ST-021","ST-023"]:
+				foes[idx].stun = .4
+			hurt(idx,power,d.owner)
+
+func cooldown(h,key,period):
+	if h.timers.get(key,0)>0:
+		return false
+	h.timers[key] = period
+	return true
+
+func maintain(h,id,dt):
+	h.clock += dt
+	h.idle += dt
+	h.hit -= dt
+	h.deploy -= dt
+	h.hook -= dt
+	for key in h.timers:
+		h.timers[key] -= dt
+	if h.timers.get("boost",0)<=0:
+		h.extra = 0
+	if h.timers.has("barrier") and h.timers.barrier<=0:
+		h.shield = min(h.shield,h.maxshield)
+		h.timers.erase("barrier")
+	if h.hp<=0:
+		for friend in heroes.values():
+			if friend.hp>0 and friend.pos.distance_to(h.pos)<3:
+				h.rescue += dt*(1+.15*n(friend,"BO-035")+.6*n(friend,"TR-050"))
+				if h.rescue>=3:
+					h.hp = ceili(.35*h.maxhp)
+					h.rescue = 0
+					love(friend,15)
+					friend.score += 120
+					friend.shield += 20*n(friend,"DF-018")
+					h.shield += 20*n(friend,"DF-018")
+					break
+		return
+	environment_tick(h,id,dt)
+	if h.idle>=10 and cooldown(h,"bored",1):
+		love(h,-2)
+	if n(h,"EC-019") and h.clock>=35 and cooldown(h,"vacuum",35):
+		for k in drops.keys():
+			if drops[k].pos.distance_to(h.pos)<15:
+				h.fund += drops[k].amount
+				drops.erase(k)
+	if h.clock>=20 and n(h,"UN-008") and cooldown(h,"doctor",20):
+		heal(h,12)
+	if n(h,"DF-021") and h.hit< -6.35 and cooldown(h,"capsule",15):
+		heal(h,10)
+	if h.shield<h.maxshield and h.hit< -3 and cooldown(h,"recharge",.5):
+		h.shield = min(h.maxshield,h.shield+roundi(3*(1+.1*n(h,"BO-026")+.3*n(h,"TR-048"))))
+	h.regen += h.regen_rate*dt
+	if abs(h.regen)>=1:
+		h.hp = clamp(h.hp+int(h.regen),1,h.maxhp)
+		h.regen -= int(h.regen)
+	weapons_tick(h,id,dt)
+
+func strike(h,kind):
+	if h.hit>0 or h.hp<=0:
+		return
+	var ranged = int(kind==5)
+	h.hit = .65
+	var tag = "DF-002" if ranged else "DF-001"
+	if n(h,tag):
+		var tier = 0
+		for code in h.bag:
+			if code.begins_with(tag):
+				tier = max(tier,eco.rank(code))
+		var active = h.bars[ranged].filter(func(time):return time>h.clock)
+		if active.size()<[1,1,1,1,2,2,3,3][tier]:
+			active.append(h.clock+[25,20,15,12,10,8,6,5][tier])
+			h.bars[ranged] = active
+			h.score += Kit.HIT[kind]
+			return
+	var dodge = clamp(.003*h.stats[1]+.08*n(h,"DF-016")*int(h.movement>0),0,.8)
+	if randf()<dodge or (ranged and n(h,"DF-009") and cooldown(h,"magnet",15)):
+		return
+	var armor = h.armor+6*n(h,"DF-015")*int(h.triggers[0].loading>0)
+	var amount = Kit.HIT[kind]*(.8 if 3 in h.skills else 1.0)*clamp(1-armor*.025,.15,2)
+	amount *= 1+.1*n(h,"TR-042")+.25*n(h,"CU-004")-.2*ranged*n(h,"TR-040")+.4*n(h,"CU-015")*int(h.love<0)
+	if kind>=6 and n(h,"DF-025") and cooldown(h,"boss",25):
+		amount *= .4
+	if kind==5:
+		amount *= 1-.4*n(h,"DF-022")
+	if kind==4:
+		amount *= 1-.35*n(h,"DF-017")
+	var absorb = min(h.shield,roundi(amount))
+	h.shield -= absorb
+	h.score += absorb
+	h.hp = max(0,h.hp-roundi(amount)+absorb)
+	if h.hp<h.maxhp*.25 and n(h,"DF-003") and cooldown(h,"panic",45):
+		h.shield += 40
+		h.timers.barrier = 6.0
+	if h.hp<=0:
+		if n(h,"DF-005") and not h.flags.has("heart"):
+			h.hp = 1
+			h.flags.heart = true
+		elif n(h,"CU-008") and not h.revived:
+			h.revived = true
+			h.maxhp = ceili(h.maxhp*.7)
+			h.hp = h.maxhp
+		elif n(h,"UN-015") and h.fund>=30 and not h.has("contract"):
+			h.fund -= max(30,ceili(h.fund*.5))
+			h.hp = h.maxhp
+			h.contract = true
+		else:
+			love(h,-15)
+			h.rescue = 0
+
+func impact(h,id,kind,attacker):
+	var enemy = foes.get(attacker)
+	if not enemy:
+		return
+	if h.hit>0 or h.hp<=0:
+		return
+	if kind==5 and (h.flags.get("dampen",0)>h.clock or h.flags.get("pulse",0)>h.clock):
+		h.hit = .6
+		return
+	var prior = h.hp
+	var shield = h.shield
+	var armor = h.armor
+	if enemy.weak>0:
+		h.armor += 8
+	if n(h,"DF-019"):
+		for d in constructs.values():
+			if d.owner==id and d.kind!=1 and d.pos.distance_to(h.pos)<5:
+				h.armor += 5
+				break
+	if h.movement==3:
+		h.armor += 10*n(h,"DF-013")
+	if n(h,"UN-017") and h.flags.get("last_type",-1)==kind and h.timers.get("adapt",0)>0:
+		h.armor += 6
+	if h.timers.get("land",0)>0:
+		h.armor += 8
+	strike(h,kind)
+	h.armor = armor
+	h.flags.last_type = kind
+	h.timers.adapt = 4
+	var lost = max(0,prior-h.hp)
+	var blocked = max(0,shield-h.shield)
+	if not lost and not blocked:
+		h.flags.counter = true
+		if ("DF-0027" if kind==5 else "DF-0017") in h.bag:
+			hurt(attacker,Kit.HIT[kind]*.5,id)
+		return
+	if lost>=20 and n(h,"DF-006") and cooldown(h,"smoke",30):
+		h.timers.hidden = 4.0
+	if not h.shield and blocked and n(h,"DF-023") and cooldown(h,"decoy",20):
+		h.timers.hidden = 3.0
+	if n(h,"DF-007") and cooldown(h,"shock",8):
+		enemy.stun = 1.0
+	if n(h,"DF-008") and kind!=5 and lost>0:
+		hurt(attacker,.2*lost,id)
+	if n(h,"UN-011") and blocked:
+		hurt(attacker,.25*blocked,id)
+	if n(h,"UN-004") and cooldown(h,"boom",5):
+		for other in foes.keys():
+			if foes[other].pos.distance_to(h.pos)<4:
+				hurt(other,40,id)
+	if h.hp>0 and h.hp<h.maxhp*.2 and n(h,"UN-010") and not h.flags.has("launch"):
+		h.flags.launch = true
+		h.hit = 2
+		drag_peer(id,h.pos+Vector3.UP*7)
+	if h.hp>0 and h.hp<h.maxhp*.15 and n(h,"DF-010") and cooldown(h,"escape",90):
+		if id==1:
+			warp()
+		else:
+			warp.rpc_id(id)
+
+@rpc("authority","reliable")
+func warp():
+	player.position = Vector3(0,1,10)
+	player.rope = []
+	player.velocity = Vector3.ZERO
+
+func environment_tick(h,id,dt):
+	if h.movement>0:
+		h.flags.peak = max(h.flags.get("peak",h.pos.y),h.pos.y)
+	elif h.flags.has("peak"):
+		var height = h.flags.peak-h.pos.y
+		h.flags.erase("peak")
+		if height>5 and n(h,"DF-024"):
+			h.timers.land = 4
+		if height>11 and not (n(h,"DF-004") and cooldown(h,"fall",15)):
+			h.hp = max(1,h.hp-10)
+			love(h,-10)
+	if h.flags.get("movement",0)!=h.movement and h.movement==1:
+		h.flags.jumps = h.flags.get("jumps",0)+1
+		if h.flags.jumps%4==0 and n(h,"UN-013"):
+			h.timers.gravity = 3
+	h.flags.movement = h.movement
+	if n(h,"CU-009") and cooldown(h,"twin",.7):
+		if fmod(h.clock,30)>26:
+			h.hp = max(1,h.hp-6)
+		elif foes:
+			hurt(foes.keys()[0],.5*eco.scale(h,h.main),id)
+	if h.flags.get("pool",0)>h.clock and cooldown(h,"spores",1):
+		for k in foes.keys():
+			if foes[k].pos.distance_to(h.flags.puddle)<3:
+				hurt(k,10,id)
+	if h.flags.get("fire_end",0)>h.clock and cooldown(h,"hot",1):
+		h.hp = max(1,h.hp-roundi(4*(1-.5*n(h,"DF-012"))))
+	if h.flags.get("poison_end",0)>h.clock and cooldown(h,"toxic",1):
+		if n(h,"DF-020") and cooldown(h,"filter",12):
+			h.flags.poison_end = 0
+		else:
+			h.hp = max(1,h.hp-roundi(3*(1-.35*n(h,"TR-023"))))
+
+func target_score(h,pos):
+	return pos.distance_squared_to(h.pos)/h.threat+(10000 if h.timers.get("hidden",0)>0 else 0)
+
+func deploy_bridge(id):
+	var h = heroes[id]
+	if not n(h,"UN-023") or h.flags.has("bridge") or phase!="fight":
+		return
+	h.flags.bridge = true
+	var dir = Vector3(h.aim.x,0,h.aim.z).normalized()
+	var pos = h.pos+dir*3-Vector3.UP*.13
+	if network:
+		bridge.rpc(pos,atan2(dir.x,dir.z))
+	else:
+		bridge(pos,atan2(dir.x,dir.z))
+
+@rpc("authority","call_local","reliable")
+func bridge(pos:Vector3,yaw:float):
+	var body = arena.brick(arena,pos,Vector3(2,.22,6),Color("43a89a"),true).get_parent()
+	body.rotation.y = yaw
+	get_tree().create_timer(12).timeout.connect(body.queue_free)
 
 func simulate(dt):
 	var alive = []
-	for h in heroes.values():
-		h.cool -= dt
-		h.hit -= dt
-		h.deploy -= dt
+	for id in heroes:
+		var h = heroes[id]
+		if id!=1 and h.timers.get("input",0)<=0:
+			h.fire = false
+		maintain(h,id,dt)
 		if h.hp>0:
 			alive.append(h)
 	if not alive:
@@ -441,17 +1310,44 @@ func simulate(dt):
 		remaining -= 1
 		spawn_timer = 0.75/sqrt(heroes.size())
 	update_devices(dt)
+	collect()
 	for key in foes.keys():
+		if not foes.has(key):
+			continue
 		var enemy = foes[key]
+		enemy.dot -= dt
+		if enemy.dot<=0 and enemy.source in heroes:
+			enemy.dot = 1.0
+			var dot = 5*int(enemy.burn>0)*(1+.1*n(heroes[enemy.source],"BO-029")+.45*n(heroes[enemy.source],"TR-029")-.3*n(heroes[enemy.source],"TR-028"))+4*int(enemy.poison>0)+3*int(enemy.bleed>0)
+			if dot:
+				hurt(key,dot,enemy.source)
+				if not foes.has(key):
+					continue
+		for field in ["stun","burn","acid","frost","poison","bleed","weak","mark"]:
+			enemy[field] -= dt
+		if enemy.stun>0:
+			continue
 		var victim = alive[0]
 		for h in alive:
-			if enemy.pos.distance_squared_to(h.pos)<enemy.pos.distance_squared_to(victim.pos):
+			if target_score(h,enemy.pos)<target_score(victim,enemy.pos):
 				victim = h
 		var goal = victim.pos+Vector3.UP*1.25
+		var bait
+		for d in constructs.values():
+			if not d.has("slot") or d.get("hp",100)<=0:
+				continue
+			var distance = enemy.pos.distance_to(d.pos)
+			if distance<1.4 or (d.code.begins_with("ST-017") and distance<12 and fmod(victim.clock,8)<3):
+				bait = d
+				goal = d.pos
+				break
+		if bait and enemy.pos.distance_to(goal)<1.4:
+			bait.hp = bait.get("hp",100)-20*dt
+			continue
 		var dist = enemy.pos.distance_to(goal)
 		enemy.timer -= dt
 		var kind = enemy.kind
-		var speed = Kit.PACE[kind]
+		var speed = Kit.PACE[kind]*(.65 if enemy.frost>0 else 1.0)
 		if kind==6 and enemy.timer<=0 and foes.size()<46:
 			enemy.timer = 5
 			spawn(1,enemy.pos+Vector3.RIGHT)
@@ -463,27 +1359,23 @@ func simulate(dt):
 			if enemy.timer>3.4:
 				speed = 19
 				goal = enemy.rush
-		if kind==5 and dist<9 and visible_from(enemy.pos,goal):
+		if kind==5 and dist<9 and visible_from(victim.pos+Vector3.UP*1.55,enemy.pos):
 			speed = 0
 			if enemy.timer<=0:
 				enemy.timer = 2.5
-				strike(victim,kind)
-		if dist>1.0 or kind==7 and speed>10:
+				impact(victim,heroes.find_key(victim),kind,key)
+		if dist>1.0 or not visible_from(victim.pos+Vector3.UP*1.55,enemy.pos) or kind==7 and speed>10:
 			enemy.pos = enemy.pos.move_toward(goal,dt*speed)
-		if dist<1.15:
+		if dist<1.15 and kind!=5:
+			if victim.hit<=0 and kind==3:
+				victim.flags.poison_end = victim.clock+4
+			if victim.hit<=0 and kind==7:
+				victim.flags.fire_end = victim.clock+3
 			if kind==3 and victim.hit<=0:
 				enemy.hp = min(90,enemy.hp+8)
-			strike(victim,kind)
+			impact(victim,heroes.find_key(victim),kind,key)
 	if remaining==0 and foes.is_empty():
-		if wave==5:
-			finish(true)
-		else:
-			next_wave()
-
-func strike(h,kind):
-	if h.hit<=0:
-		h.hp = max(0,h.hp-roundi(Kit.HIT[kind]*(0.8 if 3 in h.skills else 1.0)))
-		h.hit = 0.65
+		end_wave()
 
 func finish(won):
 	if network:
@@ -494,22 +1386,212 @@ func finish(won):
 @rpc("authority","call_local","reliable")
 func result_screen(won):
 	ended = true
+	phase = "end"
+	store_ui.hide()
 	panel.show()
 	for btn in skill_buttons:
 		btn.disabled = true
 	panel.get_child(0).get_child(0).text = "ПОБЕДА" if won else "ЗАБЕГ ОКОНЧЕН"
-	panel.get_child(0).get_child(1).text = "Волн в забеге   /   5"
+	var result = personal()
+	panel.get_child(0).get_child(1).text = "Волна %d из 5     •     Убийства %d     •     Урон %d"%[wave,result.kills,result.damage] if result else "Забег окончен"
 	panel.get_child(0).get_child(-2).hide()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
+@rpc("any_peer","call_remote","unreliable_ordered",1)
+func control(pos:Vector3,aim:Vector3,fire:bool,movement:int):
+	var id = multiplayer.get_remote_sender_id()
+	if multiplayer.is_server() and heroes.has(id) and pos.is_finite() and pos.length()<55 and aim.is_finite() and heroes[id].hp>0:
+		var h = heroes[id]
+		h.pos = pos
+		h.aim = aim.normalized()
+		h.fire = fire
+		h.movement = clamp(movement,0,3)
+		h.timers.input = .35
+
 @rpc("authority","call_remote","unreliable_ordered",3)
-func snapshot(bytes:PackedByteArray,round_number:int,left:int):
+func snapshot(bytes:PackedByteArray,left:int,clock:float):
 	var frame = State.decode(bytes)
 	heroes = frame[0]
 	foes = frame[1]
-	constructs = frame[2]
-	wave = round_number
 	remaining = left
+	phase_time = clock
+
+@rpc("authority","call_remote","unreliable_ordered",4)
+func objects(bytes:PackedByteArray):
+	var frame = State.decode(bytes)
+	constructs = frame[2]
+
+@rpc("authority","call_remote","unreliable_ordered",5)
+func pickups(bytes:PackedByteArray):
+	drops = State.decode(bytes)[1]
+
+func send_state():
+	snapshot.rpc(State.encode(heroes,foes,{}),remaining,phase_time)
+	var coins = {}
+	for k in drops:
+		coins[k] = {"kind":0,"pos":drops[k].pos,"hp":drops[k].amount}
+	objects.rpc(State.encode({},{},constructs))
+	pickups.rpc(State.encode({},coins,{}))
+
+func personal():
+	return heroes.get(1) if multiplayer.is_server() else my_data
+
+func input_frame(h,id,dt):
+	var held = not menu_open and not store_ui.visible and phase=="fight" and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	var movement = 3 if player.rope else 2 if player.wall_time>0 else 0 if player.is_on_floor() else 1
+	var aim = -player.eye.global_basis.z
+	if h.hp>0 and phase!="shop":
+		if h.main!=display_gun:
+			display_gun = h.main
+			var idx = eco.START.find(h.main.left(6))
+			if idx<0:
+				idx = 3 if not eco.item(h.main).mag else 5 if h.main.begins_with("MA") else 0
+			player.equip(arena,idx,h.kind)
+		player.jump_speed = 9.6*sqrt(max(.1,1+.15*n(h,"BO-014")+.3*n(h,"TR-004")-.3*n(h,"TR-024")))
+		player.rope_speed = 1+.15*n(h,"BO-022")-.2*n(h,"TR-044")
+		player.air_control = 1+.12*n(h,"BO-023")
+		player.gravity = .45 if h.timers.get("gravity",0)>0 else 1.0
+		player.magnetic = n(h,"UN-009")>0
+		player.wall_limit = 0 if n(h,"TR-015") else 1.6*(1+.25*n(h,"BO-021"))
+		player.extra_jumps = n(h,"TR-044")
+		player.dash_max = 1+2*n(h,"TR-012")-n(h,"TR-040")
+		player.dash_recovery = 2*(1+.4*n(h,"TR-012"))/(1+.08*n(h,"BO-024"))
+		player.step(dt,h.speed,jumping)
+		jumping = false
+		if held and local_fire<=0 and h.triggers[0].loading<=0:
+			player.recoil = .09
+			local_fire = eco.item(h.main).interval
+	if multiplayer.is_server():
+		h.aim = aim
+		h.fire = held
+		h.pos = player.position
+		h.movement = movement
+	elif tick<=0:
+		control.rpc_id(1,player.position,aim,held,movement)
+
+func draw_hud(h):
+	if not h:
+		return
+	if phase=="lobby":
+		readout.text = "Команда %d / 6    •    %s" % [heroes.size(),"Enter • начать от 2 игроков" if multiplayer.is_server() else "Ожидание ведущего"]
+		return
+	var gun = h.triggers[0]
+	var ammo = "%d/%d"%[gun.ammo,gun.mag] if gun.mag else "Ближний бой"
+	if gun.loading>0:
+		ammo = "Перезарядка %.1f с"%gun.loading
+	readout.text = "%s   %d/5     HP %d/%d   Щит %d     Осколки %d     Генокод %d     Любовь %d\n%s    %s    •    %d/%d слотов     %s"%[phase_name(),wave,h.hp,h.maxhp,h.shield,h.fund,h.dna,h.love,eco.title(h.main),ammo,h.gear.size(),h.slots,Kit.title(h.skills)]
+	if phase=="prep":
+		readout.text += "\n%d с    B • постройки     F • поставить     Enter • %s\n%s"%[ceili(phase_time),"отменить готовность" if h.ready else "готов",h.message]
+	elif phase=="shop":
+		readout.text += "\nB • лавка     Enter • подтвердить готовность"
+	else:
+		readout.text += "\nОсталось %d     Вклад %d     %s     %s"%[remaining+foes.size(),h.score,"Q • турель %d с"%max(0,ceili(h.deploy)) if 0 in h.skills else "",player.status]
+		if h.main.begins_with("ME-003"):
+			readout.text += "\nПКМ • трос    %d с"%max(0,ceili(h.hook))
+		if n(h,"UN-006"):
+			var nearby = 0
+			for e in foes.values():
+				if e.pos.distance_to(h.pos)<15:
+					nearby += 1
+			readout.text += "\nРадар 15 м    %d"%nearby
+		if h.hp<=0:
+			readout.text += "\nНапарник может поднять вас за 3 с рядом"
+		for enemy in foes.values():
+			if enemy.kind>=6:
+				readout.text += "\n%s    %d HP" % [Kit.ENEMIES[enemy.kind],ceili(enemy.hp)]
+	for i in SKILLS.size():
+		skill_buttons[i].disabled = ended or h.points<=0 or i in h.skills
+		skill_buttons[i].text = ("✓  " if i in h.skills else "")+SKILLS[i]
+
+@rpc("any_peer","reliable")
+func grapple(aim:Vector3):
+	var id = max(1,multiplayer.get_remote_sender_id())
+	if not multiplayer.is_server() or not heroes.has(id) or not aim.is_finite() or phase not in ["fight","prep"]:
+		return
+	var h = heroes[id]
+	if h.hp<=0 or h.hook>0 or not h.main.begins_with("ME-003"):
+		return
+	var origin = h.pos+Vector3.UP*1.55
+	var tier = eco.rank(h.main)
+	var length = [0,10,15,20,25,30,40,50][tier]
+	var dir = aim.normalized()
+	var hit = get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(origin,origin+dir*length,1,[player.get_rid()]))
+	var best = origin.distance_to(hit.position) if hit else length
+	var target = -1
+	var team = false
+	for group in [foes,heroes]:
+		for k in group:
+			if group==heroes and k==id:
+				continue
+			var delta = group[k].pos-origin+(Vector3.UP if group==heroes else Vector3.ZERO)
+			if delta.dot(dir)>0 and delta.cross(dir).length()<.9 and delta.length()<best:
+				best = delta.length()
+				target = k
+				team = group==heroes
+	if target<0 and not hit:
+		return
+	h.hook = (8.0 if tier==1 else 6.0)/(1+int(tier>=4)+n(h,"UN-027"))
+	if target<0:
+		drag_peer(id,hit.position+hit.normal*.7)
+	elif team:
+		drag_peer(target,h.pos)
+		if n(h,"UN-024") and cooldown(h,"save",20):
+			heal(h,15)
+			heal(heroes[target],15)
+	elif foes[target].kind in [2,6,7]:
+		drag_peer(id,foes[target].pos)
+	else:
+		foes[target].pos = origin+dir
+		if tier>=5:
+			foes[target].stun = 1
+		if tier>=3:
+			hurt(target,eco.scale(h,h.main)*.5,id)
+
+func drag_peer(id,pos):
+	if id==1:
+		drag(pos)
+	else:
+		drag.rpc_id(id,pos)
+
+@rpc("authority","reliable")
+func drag(pos:Vector3):
+	player.rope = []
+	player.drag_goal = pos
+	player.drag_time = 2.5
+
+func _physics_process(dt):
+	if not playing or ended:
+		return
+	var id = multiplayer.get_unique_id()
+	var h = personal()
+	tick -= dt
+	private_tick -= dt
+	local_fire -= dt
+	if h and h.hits!=last_hits:
+		last_hits = h.hits
+		hud_flash = .12
+	hud_flash -= dt
+	cross.text = "×" if hud_flash>0 else "+"
+	if h:
+		input_frame(h,id,dt)
+	if multiplayer.is_server():
+		update_phase(dt)
+		if network and tick<=0 and not ended:
+			send_state()
+			if private_tick<=0:
+				for peer in heroes:
+					send_profile(peer)
+				private_tick = .25
+	if tick<=0:
+		tick = .05
+		draw_hud(h)
+		store_ui.update(h)
+	sync_models(foes,visuals,0,dt)
+	sync_models(heroes,avatars,1,dt)
+	sync_models(constructs,machines,2,dt)
+	sync_models(drops,coins,3,dt)
+	if test and wave and h and OS.is_debug_build():
+		run_checks(id,h)
 
 func sync_models(data,models,category,dt):
 	for key in models.keys():
@@ -535,192 +1617,73 @@ func sync_models(data,models,category,dt):
 		else:
 			model.rotate_y(dt*2)
 
-func _physics_process(dt):
-	if not playing or ended:
-		return
-	var id = multiplayer.get_unique_id()
-	var h = heroes.get(id)
-	tick -= dt
-	local_fire -= dt
-	if h and h.hits!=last_hits:
-		last_hits = h.hits
-		hud_flash = 0.12
-	hud_flash -= dt
-	cross.text = "×" if hud_flash>0 else "+"
-	if h and h.hp>0:
-		player.step(dt,Kit.SPEED[h.kind]*(1.0+0.1*h.loot.count(2)),jumping)
-		jumping = false
-		if multiplayer.is_server():
-			h.pos = player.position
-		elif tick<=0:
-			pose.rpc_id(1,player.position)
-		if not menu_open and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and local_fire<=0:
-			var aim = -player.eye.global_basis.z
-			if multiplayer.is_server():
-				shoot(aim)
-			else:
-				shoot.rpc_id(1,aim)
-			local_fire = Kit.DELAY[h.gun]
-			player.recoil = 0.09
-	if multiplayer.is_server():
-		if wave:
-			simulate(dt)
-		if network and tick<=0 and not ended:
-			snapshot.rpc(State.encode(heroes,foes,constructs),wave,remaining)
-	if tick<=0:
-		tick = 0.05
-		if h and not wave:
-			readout.text = "Команда %d / 6    •    %s" % [heroes.size(),"Enter • начать от 2 игроков" if id==1 else "Ожидание ведущего"]
-		if h and wave:
-			readout.text = "HP %d / %d     •     Волна %d / 5     •     Осталось %d     •     Очки %d [Tab]\n%s" % [h.hp,h.maxhp,wave,remaining+foes.size(),h.points,player.status if h.hp else "Возвращение на следующей волне"]
-			if h.loot:
-				readout.text += "\nПоследняя находка   /   "+REWARDS[h.loot.back()]
-			readout.text += "\n%d/6    %s    %s" % [heroes.size(),Kit.WEAPONS[h.gun],Kit.title(h.skills)]
-			if 0 in h.skills:
-				readout.text += "\nQ • Турель    %d с" % ceili(max(0,h.deploy))
-			for enemy in foes.values():
-				if enemy.kind>=6:
-					readout.text += "\n%s    %d HP" % [Kit.ENEMIES[enemy.kind],ceili(enemy.hp)]
-			for i in SKILLS.size():
-				skill_buttons[i].disabled = ended or h.points<=0 or i in h.skills
-				skill_buttons[i].text = ("✓  " if i in h.skills else "")+SKILLS[i]
-	sync_models(foes,visuals,0,dt)
-	sync_models(heroes,avatars,1,dt)
-	sync_models(constructs,machines,2,dt)
-	if test and wave and h and OS.is_debug_build():
-		run_checks(id,h)
-
 func run_checks(id,h):
 	if test=="smoke":
-		for index in [1,2]:
-			var sample = Arena.new()
-			add_child(sample)
-			sample.build(index)
-			assert(sample.ropes.size()>=3)
-			sample.free()
-		player.position = Vector3(6.11,2,2)
-		player.step(0.016,7,false,Vector2(0.7,-0.7))
-		player.step(0.016,7,false,Vector2.UP)
-		assert(player.wall_time>0)
-		player.step(0.016,7,true,Vector2.UP)
-		assert(player.velocity.x<0 and player.velocity.y>0)
-		player.push_off = Vector3.ZERO
-		player.position = Vector3(4,3.98,-5)
-		player.attach(arena.ropes)
-		assert(not player.rope.is_empty())
-		player.step(0.016,7,true)
-		assert(player.rope.is_empty() and player.velocity.y>0)
-		player.position = Vector3(0,0.2,10)
-		h.pos = player.position
-		var team = {}
-		var mob = {}
-		var devices = {}
-		for i in 6:
-			team[i] = h.duplicate(true)
-			team[i].skills = [0,1,2,3,4]
-			team[i].loot = [1,2,3,1]
-		for i in 48:
-			mob[i] = {"pos":Vector3(-21.75,22,12),"hp":5100,"kind":i%8}
-		for i in 12:
-			devices[i] = mob[i]
-		var frame = State.encode(team,mob,devices)
-		var groups = State.decode(frame)
-		assert(frame.size()<1200 and groups[1][47].pos==mob[47].pos and groups[0][5].loot==team[5].loot and groups[2].size()==12)
-		print("Max snapshot bytes ",frame.size())
-		for kind in 5:
-			var model = Node3D.new()
-			add_child(model)
-			Models.populate(arena,model,1,kind)
-			model.free()
-		for gun in Kit.WEAPONS.size():
-			h.gun = gun
-			h.cool = 0
-			spawn(0,h.pos+Vector3(0,1.55,-3))
-			shoot(Vector3.FORWARD)
-			assert(foes.get(serial,{"hp":0}).hp<52)
-			foes.clear()
-		deploy()
-		assert(constructs.size()==1)
-		spawn(0,h.pos+Vector3(0,1.55,-3))
-		update_devices(0.1)
-		assert(foes[serial].hp==34)
-		foes.clear()
-		remaining = 0
-		simulate(0.016)
-		assert(wave==2 and h.points==1)
-		buy(0)
-		assert(h.points==1)
-		buy(4)
-		assert(h.points==0 and h.loot.size()==1)
-		spawn(4,h.pos)
-		hurt(serial,200,1)
-		assert(constructs.size()==2 and foes.size()==2)
-		h.points = 2
-		buy(2)
-		buy(3)
-		assert(Kit.title(h.skills).split(" • ").size()==3)
-		foes.clear()
-		spawn(2,h.pos+Vector3(0,1.55,-2))
-		spawn(2,h.pos+Vector3(2,1.55,-2))
-		h.gun = 3
-		h.cool = 0
-		h.loot.clear()
-		var hp_before = h.hp
-		shoot(Vector3.FORWARD)
-		assert(h.hp==hp_before-4 and foes[serial].hp<155)
-		for key in constructs:
-			constructs[key].delay = 0
-		var before = foes[serial-1].hp
-		update_devices(0.1)
-		assert(not foes.has(serial-1) or foes[serial-1].hp<=before-27)
-		foes.clear()
-		constructs.clear()
-		next_wave()
-		spawn_timer = 0
-		simulate(0.01)
-		assert(foes[serial-1].kind==6)
-		remaining = 0
-		simulate(3.1)
-		assert(foes.size()==4)
-		foes.clear()
-		wave = 4
-		next_wave()
-		spawn_timer = 0
-		simulate(0.01)
-		assert(foes[serial-1].kind==7)
-		remaining = 0
-		simulate(3.1)
-		assert(foes[serial-1].has("rush"))
-		remaining = 0
-		foes.clear()
-		simulate(0.016)
-		assert(ended)
+		test = ""
+		if not preload("res://tests.gd").run(self,h):
+			get_tree().quit(1)
+			return
 		print("PASS smoke")
 		get_tree().quit()
-	elif heroes.size()==6 and avatars.size()==5 and foes.size()>0:
-		if test=="client":
-			assert(id!=1 and h.kind==test_slot%5 and arena.ropes.size()==4)
-			player.position.x = test_slot
-			if test_slot==5 and not deployed_in_test:
-				deployed_in_test = true
-				deploy.rpc_id(1)
-		elif test=="host" and not roster_ready:
+	elif test=="client" and heroes.size()==6:
+		assert(id!=1 and h.kind==test_slot%5 and arena.ropes.size()==4)
+		player.position.x = test_slot
+		if phase=="fight" and wave==1 and test_slot==5 and not deployed_in_test:
+			deployed_in_test = true
+			deploy.rpc_id(1)
+		if phase=="shop" and not deployed_shop:
+			deployed_shop = true
+			assert(h.award>0 and store_ui.visible)
+			request("buy",0)
+			request("merge",0)
+			request("train",0)
+			request("buy",1)
+			request("ready")
+		if wave==2 and phase=="prep" and not built_test:
+			built_test = true
+			assert(h.stats[0]==1 and h.build.size()==1)
+			request("place")
+			request("ready")
+	elif test=="host" and heroes.size()==6:
+		if wave==1 and phase=="fight" and foes.size() and constructs.size()==1:
 			var slots = {}
 			for member in heroes.values():
-				if member.pos.x>=0:
-					slots[roundi(member.pos.x)] = true
-			if slots.size()==6 and constructs.size()==1:
-				roster_ready = true
-				await get_tree().create_timer(0.35).timeout
-				test_done.rpc()
-				print("PASS host")
-				await get_tree().create_timer(0.6).timeout
-				get_tree().quit()
+				slots[roundi(member.pos.x)] = true
+			if slots.size()==6 and slots.has(5) and slots.has(3) and slots.has(1) and not slots.has(-2) and not slots.has(-4):
+				for member in heroes.values():
+					member.fund = 800
+					member.dna = 20
+					member.score = 1
+				drop_loot(Vector3(-16,1,16),120)
+				foes.clear()
+				remaining = 0
+				end_wave()
+				order("ready",0)
+		elif wave==2 and phase=="prep" and not built_test:
+			built_test = true
+			order("ready",0)
+		elif wave==2 and phase=="fight" and not roster_ready and foes.size():
+			roster_ready = true
+			for member_id in heroes:
+				var user = heroes[member_id]
+				if member_id!=1:
+					assert(user.main=="FI-0112" and user.stats[0]==1 and user.fund<800 and user.build.size()==1)
+				else:
+					assert(user.fund==814 and user.stats[0]==0)
+			assert(constructs.values().filter(func(d):return d.kind==2).size()==5)
+			await get_tree().create_timer(.45).timeout
+			test_done.rpc()
+			print("PASS host")
+			await get_tree().create_timer(.6).timeout
+			get_tree().quit()
 
 @rpc("authority","reliable")
 func test_done():
 	if OS.is_debug_build() and test=="client":
-		assert(heroes.size()==6 and foes.size()>0 and avatars.size()==5 and machines.size()==1)
+		print("clients ",heroes.size()," avatars ",avatars.size()," structures ",machines.size()," wave ",wave)
+		if heroes.size()!=6 or avatars.size()!=5 or constructs.values().filter(func(d):return d.kind==2).size()!=5 or wave!=2:
+			get_tree().quit(1)
+			return
 		print("PASS client ",test_slot)
 		test = ""
 		get_tree().quit()

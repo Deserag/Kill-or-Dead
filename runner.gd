@@ -1,5 +1,21 @@
 extends CharacterBody3D
 
+var gravity = 1.0
+var magnetic = false
+var ceiling_time = 0.0
+var jump_speed = 9.6
+var rope_speed = 1.0
+var wall_limit = 1.6
+var air_control = 1.0
+var extra_jumps = 0
+var remaining_jumps = 0
+var dash_time = 0.0
+var dash_count = 1
+var dash_max = 1
+var dash_recovery = 2.0
+var float_time = 0.0
+var drag_time = 0.0
+var drag_goal = Vector3.ZERO
 var eye = Camera3D.new()
 var rope = []
 var along = 0.0
@@ -22,6 +38,11 @@ func setup(arena,weapon,kind):
 	eye.position.y = 1.55
 	eye.fov = 82
 	eye.current = true
+	equip(arena,weapon,kind)
+
+func equip(arena,weapon,kind):
+	if gun:
+		gun.queue_free()
 	gun = Node3D.new()
 	eye.add_child(gun)
 	melee = weapon in [3,4,5,6]
@@ -70,21 +91,30 @@ func step(dt,speed,jump,axis_override=null):
 	if rope and not jump:
 		var line = rope[1]-rope[0]
 		var direction = line.normalized()
-		along = clamp(along+dt*speed*1.5*wish.dot(direction.normalized()),0,line.length())
+		along = clamp(along+dt*speed*1.5*rope_speed*wish.dot(direction.normalized()),0,line.length())
 		position = rope[0]+direction*along-Vector3.UP*2
 		velocity = Vector3.ZERO
 		status = "Канат   •   WASD движение   E отпустить"
 		return
 	status = ""
+	if not is_on_floor():
+		wish *= air_control
+	else:
+		remaining_jumps = extra_jumps
 	velocity.x = wish.x*speed
 	velocity.z = wish.z*speed
-	velocity.y -= dt*22
+	velocity.y -= dt*22*gravity
+	if magnetic and is_on_ceiling() and ceiling_time<2 and not jump:
+		velocity.y = 2.0
+		ceiling_time += dt
+	if is_on_floor():
+		ceiling_time = 0
 	if is_on_floor() or rope:
 		wall_time = 0
 		if jump:
-			velocity.y = 9.6
+			velocity.y = jump_speed
 		rope = []
-	elif is_on_wall_only() and wall_time<1.6 and axis.y<0:
+	elif is_on_wall_only() and wall_time<wall_limit and axis.y<0:
 		var normal = get_wall_normal()
 		var tangent = wish.slide(normal)
 		if tangent.length()>0.4:
@@ -95,6 +125,21 @@ func step(dt,speed,jump,axis_override=null):
 			if jump:
 				push_off = normal*12
 				velocity.y = 9.5
+	elif jump and remaining_jumps>0:
+		velocity.y = jump_speed
+		remaining_jumps -= 1
+	dash_time -= dt
+	if dash_time<=0 and dash_count<dash_max:
+		dash_count += 1
+		dash_time = dash_recovery
+	if float_time>0 and Input.is_key_pressed(KEY_SPACE):
+		velocity.y = 0
+	float_time -= dt
+	if drag_time>0:
+		drag_time -= dt
+		velocity = (drag_goal-position).limit_length(1)*23
+		if position.distance_to(drag_goal)<1 or jump:
+			drag_time = 0
 	velocity += push_off
 	push_off = push_off.move_toward(Vector3.ZERO,dt*36)
 	move_and_slide()

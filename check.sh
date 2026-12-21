@@ -2,13 +2,17 @@
 set -eu
 logs=$(mktemp -d)
 trap 'head -40 "$logs"/*; rm -rf "$logs"' EXIT
-timeout 15 godot --headless -- smoke >"$logs/solo" 2>&1
-timeout 25 godot --headless -- host >"$logs/server" 2>&1 &
+for scenario in layout load; do
+  timeout 35 godot --headless -- "$scenario" >"$logs/$scenario" 2>&1
+  grep -q "PASS $scenario" "$logs/$scenario"
+done
+timeout 35 godot --headless -- smoke >"$logs/solo" 2>&1
+timeout 45 godot --headless -- host >"$logs/server" 2>&1 &
 server=$!
 sleep 1
 jobs=()
 for slot in 1 2 3 4 5; do
-  timeout 20 godot --headless -- client "$slot" >"$logs/client$slot" 2>&1 &
+  timeout 40 godot --headless -- client "$slot" >"$logs/client$slot" 2>&1 &
   jobs+=($!)
 done
 for pid in "${jobs[@]}" "$server"; do wait "$pid"; done

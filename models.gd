@@ -7,9 +7,12 @@ const FIRE = Color("ff7633")
 const TINT = ["c38a69","1ab7a8","8145ad","b5de37","be40d1"]
 
 static func populate(a,b,category,k,marker=true):
+	if category==3:
+		a.brick(b,Vector3.ZERO,Vector3(.32,.54,.32),Color("25ffe2")).rotation.z = .6
+		return
 	if category==2:
-		a.brick(b,Vector3.ZERO,Vector3.ONE*0.5,FIRE if k==0 else Color("b28aff")).rotation.z = 0.6
-		if k==0:
+		a.brick(b,Vector3.ZERO,Vector3.ONE*0.5,Color("55e4d8") if k==2 else FIRE if k==0 else Color("b28aff")).rotation.z = 0.6
+		if k==0 or k==2:
 			a.brick(b,Vector3.DOWN*0.46,Vector3(0.35,0.7,0.35),DARK)
 			a.brick(b,Vector3.FORWARD*0.36,Vector3(0.16,0.16,0.65),PLATE)
 		return

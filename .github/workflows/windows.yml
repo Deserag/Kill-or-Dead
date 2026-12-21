@@ -37,3 +37,14 @@ jobs:
         with:
           name: Kill-or-Dead-Windows-x64
           path: build/
+  windows-launch:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Windows launcher from a fresh checkout
+        shell: pwsh
+        run: |
+          $log = & .\Play.cmd --verify 2>&1
+          $log | Write-Output
+          if ($LASTEXITCODE -ne 0 -or !($log -match 'PASS smoke') -or ($log -match 'SCRIPT ERROR:')) { throw 'Launcher test failed' }
