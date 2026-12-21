@@ -1,0 +1,39 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      VERSION: 4.5.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Godot and Windows template
+        run: |
+          cd "$RUNNER_TEMP"
+          base="https://github.com/godotengine/godot/releases/download/$VERSION-stable"
+          stem="Godot_v$VERSION-stable"
+          curl -fsSL --retry 3 "$base/${stem}_linux.x86_64.zip" -o engine.zip
+          unzip -q engine.zip
+          sudo install -m755 "${stem}_linux.x86_64" /usr/local/bin/godot
+          curl -fsSL --retry 3 "$base/${stem}_export_templates.tpz" -o templates.zip
+          dest="$HOME/.local/share/godot/export_templates/$VERSION.stable"
+          mkdir -p "$dest"
+          unzip -jq templates.zip templates/windows_release_x86_64.exe -d "$dest"
+      - name: Check gameplay and co-op
+        run: bash check.sh
+      - name: Export
+        run: |
+          mkdir -p build
+          godot --headless --export-release "Windows Desktop" build/Kill-or-Dead.exe
+          test -s build/Kill-or-Dead.exe
+          test -s build/Kill-or-Dead.pck
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kill-or-Dead-Windows-x64
+          path: build/
