@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 set -eu
 logs=$(mktemp -d)
-trap 'cat "$logs"/*; rm -rf "$logs"' EXIT
+trap 'head -40 "$logs"/*; rm -rf "$logs"' EXIT
 timeout 15 godot --headless -- smoke >"$logs/solo" 2>&1
-timeout 20 godot --headless -- host >"$logs/server" 2>&1 &
+timeout 25 godot --headless -- host >"$logs/server" 2>&1 &
 server=$!
 sleep 1
-timeout 15 godot --headless -- client >"$logs/client" 2>&1
-wait "$server"
+jobs=()
+for slot in 1 2 3 4 5; do
+  timeout 20 godot --headless -- client "$slot" >"$logs/client$slot" 2>&1 &
+  jobs+=($!)
+done
+for pid in "${jobs[@]}" "$server"; do wait "$pid"; done
 grep -q 'PASS smoke' "$logs/solo"
-grep -q 'PASS client' "$logs/client"
+for slot in 1 2 3 4 5; do grep -q "PASS client $slot" "$logs/client$slot"; done
 grep -q 'PASS host' "$logs/server"
-if grep 'ERROR:' "$logs"/*; then exit 1; fi
+if grep -Em1 'ERROR:|above the MTU' "$logs"/*; then exit 1; fi

@@ -3,9 +3,21 @@ extends Node3D
 const Arena = preload("res://arena.gd")
 const Runner = preload("res://runner.gd")
 const PORT = 27840
-const HEROES = ["Моховик   /   +50 здоровья", "Стриж   /   +30% скорости", "Искра   /   +35% урона"]
-const GUNS = ["Импульсная винтовка", "Двустволка"]
-const SKILLS = ["Закалка   +30 HP", "Порыв   +20% скорости", "Панцирь   −40% урона", "Разгон   +40% урона"]
+const State = preload("res://state.gd")
+const Kit = preload("res://arsenal.gd")
+const Models = preload("res://models.gd")
+const SKILLS = Kit.PATHS
+var preview
+var path_choice
+var constructs = {}
+var machines = {}
+var construct_id = 0
+var roster_ready = false
+var test_slot = 0
+var deployed_in_test = false
+var cross
+var last_hits = 0
+var hud_flash = 0.0
 var arena
 var player
 var panel
@@ -23,11 +35,13 @@ var foes = {}
 var visuals = {}
 var bonus = 0
 const REWARDS = ["", "Клык   +12% урона", "Перо   +10% скорости", "Кора   +15 HP"]
+var boss_pending = false
 var wave = 0
 var remaining = 0
 var spawn_timer = 0.0
 var tick = 0.0
 var serial = 0
+var local_fire = 0.0
 var playing = false
 var jumping = false
 var ended = false
@@ -69,25 +83,31 @@ func _ready():
 	var bg = ColorRect.new()
 	layer.add_child(bg)
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg.color = Color("101c29")
+	bg.color = Color("160e20")
 	var center = CenterContainer.new()
 	bg.add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var row = HBoxContainer.new()
+	center.add_child(row)
+	preview = preload("res://roster.gd").new()
+	row.add_child(preview)
 	var box = VBoxContainer.new()
-	center.add_child(box)
+	row.add_child(box)
 	box.custom_minimum_size.x = 480
-	box.add_theme_constant_override("separation",8)
-	label(box,"KILL / OR DEAD",46,Arena.GOLD)
-	label(box,"01    АРЕНА                 02    СУЩЕСТВО                 03    ОРУЖИЕ",14,Color("79dfd4"))
+	box.add_theme_constant_override("separation",5)
+	label(box,"KILL / OR DEAD     α",46,Arena.GOLD)
+	label(box,"01    АРЕНА                 02    СУЩЕСТВО                 03    ОРУЖИЕ      04    ПУТЬ",14,Color("f88365"))
 	map_choice = options(box,Arena.NAMES)
-	hero = options(box,HEROES)
-	weapon = options(box,GUNS)
+	hero = options(box,Kit.HEROES)
+	hero.item_selected.connect(preview.select)
+	weapon = options(box,Kit.WEAPONS)
+	path_choice = options(box,SKILLS)
 	low = CheckBox.new()
 	low.text = "Экономный режим   /   70% разрешения 3D"
 	low.button_pressed = true
 	box.add_child(low)
 	button(box,"Одиночный забег",start.bind(0))
-	button(box,"Создать игру для двоих",start.bind(1))
+	button(box,"Создать игру до 6 игроков",start.bind(1))
 	address = LineEdit.new()
 	address.placeholder_text = "IP ведущего     •     UDP 27840"
 	box.add_child(address)
@@ -100,7 +120,7 @@ func _ready():
 	hud.hide()
 	readout = label(hud,"")
 	readout.position = Vector2(22,16)
-	var cross = label(hud,"+",26)
+	cross = label(hud,"+",26)
 	cross.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	cross.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	panel = PanelContainer.new()
@@ -108,19 +128,17 @@ func _ready():
 	var skills = VBoxContainer.new()
 	panel.add_child(skills)
 	label(skills,"  ЭВОЛЮЦИЯ    /    TAB",23,Arena.GOLD)
-	label(skills,"  Одно очко за волну. Бой продолжается.  ",16)
-	for i in 4:
-		if i==2:
-			label(skills,"  Второй уровень соответствующей ветки",15)
+	label(skills,"  +1 путь за волну. Бой продолжается.  ",16)
+	for i in SKILLS.size():
 		skill_buttons.append(button(skills,SKILLS[i],learn.bind(i)))
 	button(skills,"Закрыть",toggle)
 	button(skills,"В главное меню",reset)
 	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	panel.hide()
-	multiplayer.connected_to_server.connect(func(): register.rpc_id(1,hero.selected,weapon.selected))
+	multiplayer.connected_to_server.connect(func(): register.rpc_id(1,hero.selected,weapon.selected,path_choice.selected))
 	multiplayer.connection_failed.connect(failed)
 	multiplayer.server_disconnected.connect(reset)
-	multiplayer.peer_disconnected.connect(func(id): heroes.erase(id))
+	multiplayer.peer_disconnected.connect(remove_hero)
 	hud.visibility_changed.connect(func(): bg.visible = not hud.visible)
 	var args = OS.get_cmdline_user_args()
 	if args:
@@ -130,7 +148,9 @@ func _ready():
 			start(1)
 		elif test=="client":
 			address.text = "127.0.0.1"
-			hero.select(2)
+			test_slot = int(args[1])
+			hero.select(test_slot%5)
+			path_choice.select(test_slot%5)
 			start(2)
 		elif test=="smoke":
 			start(0)
@@ -151,10 +171,11 @@ func start(mode):
 	if joining:
 		return
 	if mode:
+		multiplayer.server_relay = false
 		network = ENetMultiplayerPeer.new()
 		var result
 		if mode==1:
-			result = network.create_server(PORT,1)
+			result = network.create_server(PORT,5)
 		else:
 			if not address.text.strip_edges().is_valid_ip_address():
 				info.text = "Введите IP ведущего"
@@ -168,36 +189,51 @@ func start(mode):
 			info.text = "Подключение…"
 			joining = true
 			return
-	add_hero(1,hero.selected,weapon.selected)
-	begin(map_choice.selected)
+	add_hero(1,hero.selected,weapon.selected,path_choice.selected)
+	begin(map_choice.selected,heroes[1].pos)
 	if mode==0:
 		next_wave()
 	else:
-		readout.text = "Ждём второго игрока   •   UDP 27840"
+		readout.text = "Ждём игроков  •  1/6   •   UDP 27840"
 
-func add_hero(id,kind,gun):
-	var hp = 150 if kind==0 else 100
-	heroes[id] = {"kind":kind,"gun":gun,"hp":hp,"maxhp":hp,"pos":Vector3(0 if id==1 else 2,0.2,10),"loot":[], "skills":[],"points":max(0,wave-1),"cool":0.0,"hit":0.0}
+func remove_hero(id):
+	heroes.erase(id)
+	for key in constructs.keys():
+		if constructs[key].owner==id:
+			constructs.erase(key)
+
+func add_hero(id,kind,gun,path):
+	var hp = Kit.HP[kind]
+	heroes[id] = {"kind":kind,"gun":gun,"hp":hp,"maxhp":hp,"pos":Vector3(0,0.2,10),"loot":[],"skills":[path],"points":max(0,wave-1),"cool":0.0,"hit":0.0,"deploy":0.0,"hits":0}
 
 @rpc("any_peer","reliable")
-func register(kind:int,gun:int):
+func register(kind:int,gun:int,path:int):
 	var id = multiplayer.get_remote_sender_id()
-	if not multiplayer.is_server() or heroes.has(id) or kind<0 or kind>=3 or gun<0 or gun>=2:
+	if ended and multiplayer.is_server():
+		multiplayer.multiplayer_peer.disconnect_peer(id)
 		return
-	add_hero(id,kind,gun)
-	begin.rpc_id(id,map_choice.selected)
-	if wave==0:
+	if not multiplayer.is_server() or heroes.has(id) or heroes.size()>=6:
+		return
+	if kind<0 or kind>=Kit.HEROES.size() or gun<0 or gun>=Kit.WEAPONS.size() or path<0 or path>=SKILLS.size():
+		return
+	add_hero(id,kind,gun,path)
+	heroes[id].pos.x = [0,-2,2,-4,4,0][heroes.size()-1]
+	if heroes.size()==6:
+		heroes[id].pos.z = 13
+	begin.rpc_id(id,map_choice.selected,heroes[id].pos)
+	if test=="host" and heroes.size()==6:
 		next_wave()
 
 @rpc("authority","reliable")
-func begin(index):
+func begin(index,spawn_point):
+	preview.queue_free()
 	arena = Arena.new()
 	add_child(arena)
 	arena.build(index)
 	player = Runner.new()
 	add_child(player)
-	player.setup(arena,weapon.selected)
-	player.position = Vector3(0 if multiplayer.is_server() else 2,0.2,10)
+	player.setup(arena,weapon.selected,hero.selected)
+	player.position = spawn_point
 	get_viewport().scaling_3d_scale = 0.7 if low.button_pressed else 1.0
 	hud.show()
 	playing = true
@@ -215,10 +251,17 @@ func _unhandled_input(event):
 	if not playing or ended:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode in [KEY_ESCAPE,KEY_TAB]:
+		if event.keycode==KEY_ENTER and multiplayer.is_server() and wave==0 and heroes.size()>=2:
+			next_wave()
+		elif event.keycode in [KEY_ESCAPE,KEY_TAB]:
 			toggle()
 		elif not menu_open and event.keycode==KEY_SPACE:
 			jumping = true
+		elif not menu_open and event.keycode==KEY_Q:
+			if multiplayer.is_server():
+				deploy()
+			else:
+				deploy.rpc_id(1)
 		elif not menu_open and event.keycode==KEY_E:
 			player.attach(arena.ropes)
 	if event is InputEventMouseMotion and not menu_open:
@@ -233,20 +276,19 @@ func learn(index):
 
 @rpc("any_peer","reliable")
 func buy(index:int):
-	if not multiplayer.is_server() or index<0 or index>=4:
+	if not multiplayer.is_server() or index<0 or index>=SKILLS.size():
 		return
 	var h = heroes.get(max(1,multiplayer.get_remote_sender_id()))
-	if not h or h.points<=0 or index in h.skills or (index>=2 and not index-2 in h.skills):
+	if not h or h.points<=0 or index in h.skills:
 		return
 	h.points -= 1
 	h.skills.append(index)
-	if index==0:
-		h.maxhp += 30
-		h.hp += 30
 
 func next_wave():
 	wave += 1
-	remaining = (4+wave*2)*heroes.size()
+	remaining = (6+wave*2)+4*(heroes.size()-1)
+	if wave in [3,5]:
+		boss_pending = true
 	spawn_timer = 1.0
 	if wave>1:
 		bonus = randi_range(1,3)
@@ -266,67 +308,182 @@ func pose(pos:Vector3):
 
 @rpc("any_peer","call_remote","unreliable",2)
 func shoot(aim:Vector3):
-	if not multiplayer.is_server() or ended or not aim.is_finite():
+	if not multiplayer.is_server() or ended or not aim.is_finite() or aim.is_zero_approx():
 		return
 	var id = max(1,multiplayer.get_remote_sender_id())
 	var h = heroes.get(id)
 	if not h or h.hp<=0 or h.cool>0:
 		return
-	h.cool = 0.55 if h.gun else 0.13
+	h.cool = Kit.DELAY[h.gun]
 	var origin = h.pos+Vector3.UP*1.55
-	var closest = 60.0
-	var target = -1
+	var targets = []
+	aim = aim.normalized()
 	for key in foes:
-		var offset = foes[key].pos-origin
+		var enemy = foes[key]
+		var offset = enemy.pos-origin
 		var distance = offset.length()
-		if offset.dot(aim.normalized())<=0 or offset.cross(aim.normalized()).length()>0.74+distance*(0.14 if h.gun else 0.012):
+		var radius = 1.65 if enemy.kind>=6 else 0.68
+		if distance>Kit.REACH[h.gun] or (distance>0.8 and offset.dot(aim)<=0):
 			continue
-		if h.gun and distance>15:
+		if offset.cross(aim).length()>radius+distance*Kit.SPREAD[h.gun]:
 			continue
-		var query = PhysicsRayQueryParameters3D.create(origin,foes[key].pos,1,[player.get_rid()])
-		if not get_world_3d().direct_space_state.intersect_ray(query).is_empty():
+		if visible_from(origin,enemy.pos):
+			targets.append([distance,key])
+	targets.sort_custom(func(a,b): return a[0]<b[0])
+	if targets.is_empty():
+		return
+	h.hits += 1
+	var power = Kit.damage(h)
+	if 2 in h.skills and 4 in h.skills and h.hp>4:
+		h.hp -= 4
+	if h.gun==6:
+		h.hp = min(h.maxhp,h.hp+5)
+	var first = foes[targets[0][1]].pos
+	for i in min(Kit.LIMIT[h.gun],targets.size()):
+		hurt(targets[i][1],power,id)
+	if h.gun==5 or (h.gun in [3,4] and 2 in h.skills and 3 in h.skills):
+		for key in foes.keys():
+			if foes[key].pos.distance_to(first)<5 and visible_from(first,foes[key].pos):
+				hurt(key,24,id)
+
+func visible_from(origin,target):
+	var ray = PhysicsRayQueryParameters3D.create(origin,target,1,[player.get_rid()])
+	return get_world_3d().direct_space_state.intersect_ray(ray).is_empty()
+
+func spawn(kind,pos):
+	serial += 1
+	var hp = Kit.HEALTH[kind]*(1.0+(heroes.size()-1)*(0.65 if kind>=6 else 0.12))
+	foes[serial] = {"kind":kind,"pos":pos,"hp":hp,"timer":3.0}
+
+func hurt(key,power,id):
+	if not foes.has(key):
+		return
+	var enemy = foes[key]
+	enemy.hp -= power
+	if enemy.hp>0:
+		return
+	foes.erase(key)
+	var h = heroes[id]
+	if h.kind==4:
+		h.hp = min(h.maxhp,h.hp+4)
+	if 4 in h.skills:
+		make_device(id,1,enemy.pos)
+	if enemy.kind==4 and foes.size()<46:
+		for side in [-1,1]:
+			spawn(1,enemy.pos+Vector3.RIGHT*side)
+
+func make_device(id,kind,pos):
+	for key in constructs.keys():
+		var old = constructs[key]
+		if old.owner==id and old.kind==kind:
+			constructs.erase(key)
+	construct_id += 1
+	constructs[construct_id] = {"kind":kind,"pos":pos,"owner":id,"time":10.0 if kind==0 else 6.0,"delay":0.0}
+
+@rpc("any_peer","reliable")
+func deploy():
+	var id = max(1,multiplayer.get_remote_sender_id())
+	var h = heroes.get(id)
+	if not multiplayer.is_server() or not h or ended or h.hp<=0 or h.deploy>0 or 0 not in h.skills:
+		return
+	make_device(id,0,h.pos+Vector3.UP*0.8)
+	h.deploy = 12.0
+
+func update_devices(dt):
+	for key in constructs.keys():
+		if not constructs.has(key):
 			continue
-		if distance<closest:
-			target = key
-			closest = distance
-	if target!=-1:
-		var damage = (76 if h.gun else 21)*(1.35 if h.kind==2 else 1.0)*(1.4 if 3 in h.skills else 1.0)
-		foes[target].hp -= damage*(1.0+0.12*h.loot.count(1))
-		if foes[target].hp<=0:
-			foes.erase(target)
+		var d = constructs[key]
+		var h = heroes.get(d.owner)
+		d.time -= dt
+		if not h or h.hp<=0 or d.time<=0:
+			constructs.erase(key)
+			continue
+		if d.kind==1:
+			d.pos = h.pos+Vector3(1,1.8,0)
+		d.delay -= dt
+		if d.delay>0:
+			continue
+		d.delay = 0.38 if d.kind==0 else 0.65
+		var closest = 18.0
+		var target = -1
+		for enemy in foes:
+			var dist = foes[enemy].pos.distance_to(d.pos)
+			if dist<closest and visible_from(d.pos,foes[enemy].pos):
+				closest = dist
+				target = enemy
+		if target!=-1:
+			var power = 18.0
+			if d.kind==0 and h.kind==3:
+				power *= 1.5
+			if 0 in h.skills and 4 in h.skills:
+				power *= 1.5
+			hurt(target,power,d.owner)
 
 func simulate(dt):
 	var alive = []
 	for h in heroes.values():
 		h.cool -= dt
 		h.hit -= dt
+		h.deploy -= dt
 		if h.hp>0:
 			alive.append(h)
 	if not alive:
 		finish(false)
 		return
 	spawn_timer -= dt
-	if remaining>0 and spawn_timer<=0:
-		serial += 1
-		var point = Vector3(sin(serial*2.4)*18,3+serial%4,cos(serial*2.4)*18)
-		foes[serial] = {"pos":point,"hp":35+wave*7}
+	if remaining>0 and spawn_timer<=0 and foes.size()<46:
+		if boss_pending:
+			spawn(6 if wave==3 else 7,Vector3(0,4,-15))
+			boss_pending = false
+		var angle = (serial+1)*2.4
+		spawn(Kit.WAVES[wave-1].pick_random(),Vector3(sin(angle)*18,3+serial%4,cos(angle)*18))
 		remaining -= 1
-		spawn_timer = 0.8
-	for enemy in foes.values():
+		spawn_timer = 0.75/sqrt(heroes.size())
+	update_devices(dt)
+	for key in foes.keys():
+		var enemy = foes[key]
 		var victim = alive[0]
 		for h in alive:
 			if enemy.pos.distance_squared_to(h.pos)<enemy.pos.distance_squared_to(victim.pos):
 				victim = h
 		var goal = victim.pos+Vector3.UP*1.25
-		enemy.pos = enemy.pos.move_toward(goal,dt*(2.2+wave*0.35))
-		if enemy.pos.distance_to(goal)<1.15 and victim.hit<=0:
-			victim.hp = max(0,victim.hp-(6 if 2 in victim.skills else 10))
-			victim.hit = 0.65
+		var dist = enemy.pos.distance_to(goal)
+		enemy.timer -= dt
+		var kind = enemy.kind
+		var speed = Kit.PACE[kind]
+		if kind==6 and enemy.timer<=0 and foes.size()<46:
+			enemy.timer = 5
+			spawn(1,enemy.pos+Vector3.RIGHT)
+			spawn(1,enemy.pos-Vector3.RIGHT)
+		if kind==7:
+			if enemy.timer<=0:
+				enemy.timer = 4
+				enemy.rush = goal
+			if enemy.timer>3.4:
+				speed = 19
+				goal = enemy.rush
+		if kind==5 and dist<9 and visible_from(enemy.pos,goal):
+			speed = 0
+			if enemy.timer<=0:
+				enemy.timer = 2.5
+				strike(victim,kind)
+		if dist>1.0 or kind==7 and speed>10:
+			enemy.pos = enemy.pos.move_toward(goal,dt*speed)
+		if dist<1.15:
+			if kind==3 and victim.hit<=0:
+				enemy.hp = min(90,enemy.hp+8)
+			strike(victim,kind)
 	if remaining==0 and foes.is_empty():
 		if wave==5:
 			finish(true)
 		else:
 			next_wave()
+
+func strike(h,kind):
+	if h.hit<=0:
+		h.hp = max(0,h.hp-roundi(Kit.HIT[kind]*(0.8 if 3 in h.skills else 1.0)))
+		h.hit = 0.65
 
 func finish(won):
 	if network:
@@ -346,36 +503,37 @@ func result_screen(won):
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 @rpc("authority","call_remote","unreliable_ordered",3)
-func snapshot(team,swarm,round_number,left):
-	heroes = team
-	foes = swarm
+func snapshot(bytes:PackedByteArray,round_number:int,left:int):
+	var frame = State.decode(bytes)
+	heroes = frame[0]
+	foes = frame[1]
+	constructs = frame[2]
 	wave = round_number
 	remaining = left
 
-func sync_models(data,models,is_enemy,dt):
+func sync_models(data,models,category,dt):
 	for key in models.keys():
 		if not data.has(key):
 			models[key].queue_free()
 			models.erase(key)
 	for key in data:
-		if not is_enemy and key==multiplayer.get_unique_id():
+		if category==1 and key==multiplayer.get_unique_id():
 			continue
+		var item = data[key]
 		if not models.has(key):
 			var body = Node3D.new()
 			add_child(body)
 			models[key] = body
-			body.position = data[key].pos
-			if is_enemy:
-				arena.brick(body,Vector3.ZERO,Vector3.ONE*0.98,Color("ac2944")).rotation.z = PI/4
-				arena.brick(body,Vector3.ZERO,Vector3(1.45,0.23,1.15),Arena.GOLD)
-			else:
-				var tint = [Color("89cc54"),Color("33cedd"),Arena.GOLD][data[key].kind]
-				arena.brick(body,Vector3.UP*0.85,Vector3(0.85,1.4,0.8),tint)
-				for side in [-1,1]:
-					arena.brick(body,Vector3(side*0.27,1.6,0),Vector3(0.2,0.45,0.25),tint)
-		models[key].position = models[key].position.lerp(data[key].pos,min(1.0,dt*22))
-		if not is_enemy:
-			models[key].visible = data[key].hp>0
+			body.position = item.pos
+			Models.populate(arena,body,category,item.kind)
+		var model = models[key]
+		model.position = model.position.lerp(item.pos,min(1.0,dt*22))
+		if category==1:
+			model.visible = item.hp>0
+		elif category==0:
+			model.rotation.y = atan2(player.position.x-model.position.x,player.position.z-model.position.z)
+		else:
+			model.rotate_y(dt*2)
 
 func _physics_process(dt):
 	if not playing or ended:
@@ -383,38 +541,52 @@ func _physics_process(dt):
 	var id = multiplayer.get_unique_id()
 	var h = heroes.get(id)
 	tick -= dt
+	local_fire -= dt
+	if h and h.hits!=last_hits:
+		last_hits = h.hits
+		hud_flash = 0.12
+	hud_flash -= dt
+	cross.text = "×" if hud_flash>0 else "+"
 	if h and h.hp>0:
-		player.step(dt,(9.1 if h.kind==1 else 7.0)*(1.2 if 1 in h.skills else 1.0)*(1.0+0.1*h.loot.count(2)),jumping)
+		player.step(dt,Kit.SPEED[h.kind]*(1.0+0.1*h.loot.count(2)),jumping)
 		jumping = false
 		if multiplayer.is_server():
 			h.pos = player.position
 		elif tick<=0:
 			pose.rpc_id(1,player.position)
-		if not menu_open and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and player.recoil<=0:
+		if not menu_open and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and local_fire<=0:
 			var aim = -player.eye.global_basis.z
 			if multiplayer.is_server():
 				shoot(aim)
 			else:
 				shoot.rpc_id(1,aim)
+			local_fire = Kit.DELAY[h.gun]
 			player.recoil = 0.09
-	if multiplayer.is_server() and wave:
-		simulate(dt)
-		if network and tick<=0:
-			snapshot.rpc(heroes,foes,wave,remaining)
+	if multiplayer.is_server():
+		if wave:
+			simulate(dt)
+		if network and tick<=0 and not ended:
+			snapshot.rpc(State.encode(heroes,foes,constructs),wave,remaining)
 	if tick<=0:
 		tick = 0.05
+		if h and not wave:
+			readout.text = "Команда %d / 6    •    %s" % [heroes.size(),"Enter • начать от 2 игроков" if id==1 else "Ожидание ведущего"]
 		if h and wave:
 			readout.text = "HP %d / %d     •     Волна %d / 5     •     Осталось %d     •     Очки %d [Tab]\n%s" % [h.hp,h.maxhp,wave,remaining+foes.size(),h.points,player.status if h.hp else "Возвращение на следующей волне"]
 			if h.loot:
 				readout.text += "\nПоследняя находка   /   "+REWARDS[h.loot.back()]
-			for teammate in heroes:
-				if teammate!=id:
-					readout.text += "\nНапарник   /   %d HP" % heroes[teammate].hp
-			for i in 4:
-				skill_buttons[i].disabled = ended or h.points<=0 or i in h.skills or (i>=2 and not i-2 in h.skills)
+			readout.text += "\n%d/6    %s    %s" % [heroes.size(),Kit.WEAPONS[h.gun],Kit.title(h.skills)]
+			if 0 in h.skills:
+				readout.text += "\nQ • Турель    %d с" % ceili(max(0,h.deploy))
+			for enemy in foes.values():
+				if enemy.kind>=6:
+					readout.text += "\n%s    %d HP" % [Kit.ENEMIES[enemy.kind],ceili(enemy.hp)]
+			for i in SKILLS.size():
+				skill_buttons[i].disabled = ended or h.points<=0 or i in h.skills
 				skill_buttons[i].text = ("✓  " if i in h.skills else "")+SKILLS[i]
-	sync_models(foes,visuals,true,dt)
-	sync_models(heroes,avatars,false,dt)
+	sync_models(foes,visuals,0,dt)
+	sync_models(heroes,avatars,1,dt)
+	sync_models(constructs,machines,2,dt)
 	if test and wave and h and OS.is_debug_build():
 		run_checks(id,h)
 
@@ -440,35 +612,115 @@ func run_checks(id,h):
 		assert(player.rope.is_empty() and player.velocity.y>0)
 		player.position = Vector3(0,0.2,10)
 		h.pos = player.position
-		foes[99] = {"pos":h.pos+Vector3(0,1.55,-4),"hp":20}
-		shoot(Vector3.FORWARD)
-		assert(foes.is_empty())
+		var team = {}
+		var mob = {}
+		var devices = {}
+		for i in 6:
+			team[i] = h.duplicate(true)
+			team[i].skills = [0,1,2,3,4]
+			team[i].loot = [1,2,3,1]
+		for i in 48:
+			mob[i] = {"pos":Vector3(-21.75,22,12),"hp":5100,"kind":i%8}
+		for i in 12:
+			devices[i] = mob[i]
+		var frame = State.encode(team,mob,devices)
+		var groups = State.decode(frame)
+		assert(frame.size()<1200 and groups[1][47].pos==mob[47].pos and groups[0][5].loot==team[5].loot and groups[2].size()==12)
+		print("Max snapshot bytes ",frame.size())
+		for kind in 5:
+			var model = Node3D.new()
+			add_child(model)
+			Models.populate(arena,model,1,kind)
+			model.free()
+		for gun in Kit.WEAPONS.size():
+			h.gun = gun
+			h.cool = 0
+			spawn(0,h.pos+Vector3(0,1.55,-3))
+			shoot(Vector3.FORWARD)
+			assert(foes.get(serial,{"hp":0}).hp<52)
+			foes.clear()
+		deploy()
+		assert(constructs.size()==1)
+		spawn(0,h.pos+Vector3(0,1.55,-3))
+		update_devices(0.1)
+		assert(foes[serial].hp==34)
+		foes.clear()
 		remaining = 0
 		simulate(0.016)
 		assert(wave==2 and h.points==1)
-		buy(2)
-		assert(h.skills.is_empty())
 		buy(0)
-		assert(h.maxhp==180+15*h.loot.count(3) and h.points==0 and h.loot.size()==1)
-		wave = 5
+		assert(h.points==1)
+		buy(4)
+		assert(h.points==0 and h.loot.size()==1)
+		spawn(4,h.pos)
+		hurt(serial,200,1)
+		assert(constructs.size()==2 and foes.size()==2)
+		h.points = 2
+		buy(2)
+		buy(3)
+		assert(Kit.title(h.skills).split(" • ").size()==3)
+		foes.clear()
+		spawn(2,h.pos+Vector3(0,1.55,-2))
+		spawn(2,h.pos+Vector3(2,1.55,-2))
+		h.gun = 3
+		h.cool = 0
+		h.loot.clear()
+		var hp_before = h.hp
+		shoot(Vector3.FORWARD)
+		assert(h.hp==hp_before-4 and foes[serial].hp<155)
+		for key in constructs:
+			constructs[key].delay = 0
+		var before = foes[serial-1].hp
+		update_devices(0.1)
+		assert(not foes.has(serial-1) or foes[serial-1].hp<=before-27)
+		foes.clear()
+		constructs.clear()
+		next_wave()
+		spawn_timer = 0
+		simulate(0.01)
+		assert(foes[serial-1].kind==6)
 		remaining = 0
+		simulate(3.1)
+		assert(foes.size()==4)
+		foes.clear()
+		wave = 4
+		next_wave()
+		spawn_timer = 0
+		simulate(0.01)
+		assert(foes[serial-1].kind==7)
+		remaining = 0
+		simulate(3.1)
+		assert(foes[serial-1].has("rush"))
+		remaining = 0
+		foes.clear()
 		simulate(0.016)
 		assert(ended)
 		print("PASS smoke")
 		get_tree().quit()
-	elif heroes.size()==2 and avatars.size()==1 and foes.size()>0:
+	elif heroes.size()==6 and avatars.size()==5 and foes.size()>0:
 		if test=="client":
-			assert(id!=1 and h.kind==2 and arena.ropes.size()==4)
-			if player.position.x<2.5:
-				player.position.x = 3
-			if h.pos.x>2.5:
-				print("PASS client")
-				test = ""
+			assert(id!=1 and h.kind==test_slot%5 and arena.ropes.size()==4)
+			player.position.x = test_slot
+			if test_slot==5 and not deployed_in_test:
+				deployed_in_test = true
+				deploy.rpc_id(1)
+		elif test=="host" and not roster_ready:
+			var slots = {}
+			for member in heroes.values():
+				if member.pos.x>=0:
+					slots[roundi(member.pos.x)] = true
+			if slots.size()==6 and constructs.size()==1:
+				roster_ready = true
+				await get_tree().create_timer(0.35).timeout
+				test_done.rpc()
+				print("PASS host")
+				await get_tree().create_timer(0.6).timeout
 				get_tree().quit()
-		elif test=="host":
-			for other in heroes:
-				if other!=1 and heroes[other].pos.x>2.5:
-					print("PASS host")
-					test = ""
-					await get_tree().create_timer(0.5).timeout
-					get_tree().quit()
+
+@rpc("authority","reliable")
+func test_done():
+	if OS.is_debug_build() and test=="client":
+		assert(heroes.size()==6 and foes.size()>0 and avatars.size()==5 and machines.size()==1)
+		print("PASS client ",test_slot)
+		test = ""
+		get_tree().quit()

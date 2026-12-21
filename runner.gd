@@ -7,10 +7,11 @@ var push_off = Vector3.ZERO
 var wall_time = 0.0
 var status = ""
 var gun
+var melee = false
 var flash
 var recoil = 0.0
 
-func setup(arena,weapon):
+func setup(arena,weapon,kind):
 	var collider = CollisionShape3D.new()
 	collider.shape = CapsuleShape3D.new()
 	collider.shape.height = 1.8
@@ -23,12 +24,24 @@ func setup(arena,weapon):
 	eye.current = true
 	gun = Node3D.new()
 	eye.add_child(gun)
-	var dark = Color("243144")
+	melee = weapon in [3,4,5,6]
+	var dark = Color("292130")
+	var tint = Color(preload("res://models.gd").TINT[kind])
+	arena.brick(gun,Vector3(0,-0.09,0.07),Vector3(0.11,0.14,0.14),tint)
 	arena.brick(gun,Vector3(0,-0.07,0.08),Vector3(0.075,0.19,0.095),dark)
-	arena.brick(gun,Vector3.ZERO,Vector3(0.13,0.12,0.36),Color("477581"))
-	arena.brick(gun,Vector3(0,0.065,0),Vector3(0.025,0.012,0.21),arena.GOLD)
-	for i in weapon+1:
-		arena.brick(gun,Vector3((i-weapon*0.5)*0.065,0,-0.22),Vector3(0.06,0.07,0.2),dark)
+	if weapon in [3,4,5,6]:
+		arena.brick(gun,Vector3(0,0.08,0),Vector3(0.04,0.43,0.04),dark)
+		if weapon==3:
+			arena.brick(gun,Vector3(0,0.24,0),Vector3(0.065,0.45,0.035),Color("ff4a42"))
+		elif weapon==4:
+			arena.brick(gun,Vector3(0,0.23,0),Vector3(0.19,0.13,0.22),arena.GOLD)
+		else:
+			arena.brick(gun,Vector3(0,0.25,0),Vector3.ONE*0.12,Color("be73ff") if weapon==5 else Color("ea2244")).rotation.z = 0.7
+	else:
+		arena.brick(gun,Vector3.ZERO,Vector3(0.13,0.12,0.36),Color("635471"))
+		arena.brick(gun,Vector3(0,0.065,0),Vector3(0.025,0.012,0.21),arena.GOLD)
+		for i in (2 if weapon==1 else 1):
+			arena.brick(gun,Vector3((i-0.5 if weapon==1 else 0)*0.065,0,-0.22),Vector3(0.06,0.07,0.4 if weapon==2 else 0.2),dark)
 	flash = arena.brick(gun,Vector3(0,0,-0.35),Vector3.ONE*0.09,arena.GOLD)
 	flash.hide()
 
@@ -48,7 +61,8 @@ func attach(cables):
 func step(dt,speed,jump,axis_override=null):
 	recoil = max(0.0,recoil-dt)
 	gun.position = Vector3(0.24,-0.21,-0.49+recoil)
-	flash.visible = recoil>0.045
+	flash.visible = recoil>0.045 and not melee
+	gun.rotation.x = -recoil*12 if melee else 0
 	var axis = Vector2(int(Input.is_key_pressed(KEY_D))-int(Input.is_key_pressed(KEY_A)),int(Input.is_key_pressed(KEY_S))-int(Input.is_key_pressed(KEY_W))).normalized()
 	if axis_override != null:
 		axis = axis_override

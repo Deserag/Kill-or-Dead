@@ -44,17 +44,18 @@ func cable(a,b):
 
 func build(index):
 	stone = [Color("354943"),Color("384661"),Color("844941")][index]
-	top = [Color("79ab69"),Color("53cfce"),Color("ffad70")][index]
+	top = [Color("466662"),Color("48779b"),Color("a75244")][index]
 	var sky = WorldEnvironment.new()
 	var env = Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = [Color("accece"),Color("677797"),Color("ffd6a2")][index]
+	env.background_color = [Color("481936"),Color("211632"),Color("701933")][index]
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("c2d5ef")
+	env.ambient_light_color = Color("c2a9eb")
 	env.ambient_light_energy = 0.62
 	sky.environment = env
 	add_child(sky)
 	var sun = DirectionalLight3D.new()
+	sun.light_color = Color("ffa089")
 	add_child(sun)
 	sun.rotation_degrees = Vector3(-54,-32,0)
 	platform(0,0,0,44,44)
