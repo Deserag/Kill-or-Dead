@@ -15,7 +15,8 @@ func setup(scene):
 	custom_minimum_size = Vector2(1020,576)
 	var skin = StyleBoxFlat.new()
 	skin.bg_color = Color("151322")
-	skin.border_color = Color("aa5441")
+	skin.border_color = Color("493c54")
+	skin.set_corner_radius_all(10)
 	skin.set_border_width_all(2)
 	skin.set_content_margin_all(15)
 	add_theme_stylebox_override("panel",skin)
@@ -27,6 +28,7 @@ func setup(scene):
 	for i in 4:
 		var b = game.button(tabs,["Лавка","Рюкзак","Генокод","Постройки"][i],change.bind(i))
 		b.size_flags_horizontal = SIZE_EXPAND_FILL
+		b.add_theme_color_override("font_disabled_color",Color("ffc65c"))
 		buttons.append(b)
 	var scroll = ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(974,310)
@@ -41,16 +43,16 @@ func setup(scene):
 	notice = game.label(box,"",15)
 	var foot = HBoxContainer.new()
 	box.add_child(foot)
-	for pair in [["Готов  [Enter]","ready"],["Вернуться  [B]","close"],["Главное меню","quit"]]:
+	for pair in [["Готов  [Enter]","ready"],["Вернуться  [B]","close"]]:
 		var b = game.button(foot,pair[0],issue.bind(pair[1],0))
 		b.size_flags_horizontal = SIZE_EXPAND_FILL
+		if pair[1]=="ready":
+			game.primary(b)
 	set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	hide()
 
 func issue(action,index):
-	if action=="quit":
-		game.reset()
-	elif action=="close":
+	if action=="close":
 		game.open_shop(false)
 	else:
 		game.request(action,index)
@@ -100,6 +102,7 @@ func update(h):
 					continue
 				var line = row()
 				var buy = action(line,"%s     /     %s"%[eco.title(code),eco.item(code).category],"buy",i,eco.desc(code))
+				buy.alignment = HORIZONTAL_ALIGNMENT_LEFT
 				buy.size_flags_horizontal = SIZE_EXPAND_FILL
 				buy.disabled = not can
 				var price = eco.price(h,code)
@@ -113,7 +116,7 @@ func update(h):
 			if h.counts.has("EC-020"):
 				action(line,"Заменить первый свободный товар","swap",0).disabled = not can
 		1:
-			help.text = "Первая пушка управляется вручную. Остальные стреляют сами. Две копии одного ранга можно объединить." if can else note
+			help.text = "ЛКМ стреляет из всех активных слотов по прицелу. Две копии одного ранга можно объединить." if can else note
 			for i in h.bag.size():
 				var code = h.bag[i]
 				var line = row()

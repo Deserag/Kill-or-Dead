@@ -1,6 +1,6 @@
 extends RefCounted
 
-# One server frame. Positions use centimetres within the 44 m arena.
+# One server frame. Positions use centimetres on all arena sizes.
 static func write_body(buf,key,unit):
 	buf.put_u32(key)
 	buf.put_u8(unit.kind)

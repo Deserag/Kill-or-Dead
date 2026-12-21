@@ -2,9 +2,11 @@
 set -eu
 logs=$(mktemp -d)
 trap 'head -40 "$logs"/*; rm -rf "$logs"' EXIT
-timeout 35 godot --headless --fixed-fps 60 --quit-after 2200 -- playthrough >"$logs/controls" 2>&1
+timeout 35 godot --headless --fixed-fps 60 --quit-after 3400 -- playthrough >"$logs/controls" 2>&1
 grep -q "PASS playthrough" "$logs/controls"
-for scenario in layout load restore; do
+timeout 35 godot --headless --fixed-fps 60 --quit-after 3400 -- playthrough spiral >"$logs/spiral" 2>&1
+grep -q "PASS playthrough" "$logs/spiral"
+for scenario in layout load restore parkour; do
   timeout 35 godot --headless -- "$scenario" >"$logs/$scenario" 2>&1
   grep -q "PASS $scenario" "$logs/$scenario"
 done

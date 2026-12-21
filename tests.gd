@@ -8,6 +8,23 @@ static func run(g,h):
 	var arena = g.arena
 	var eco = g.eco
 	var original = h.duplicate(true)
+	var probe = h.duplicate(true)
+	probe.bag.append_array(["FI-0012","CU-0021"])
+	eco.rebuild(probe)
+	assert(probe.triggers.size()>=2 and probe.counts.has("CU-002"))
+	probe.fire = false
+	probe.aim = Vector3.FORWARD
+	g.spawn(0,probe.pos+Vector3(1.7,1.55,0))
+	g.weapons_tick(probe,1,.1)
+	for t in probe.triggers:
+		assert(t.seq==0)
+	probe.fire = true
+	g.weapons_tick(probe,1,.1)
+	for t in probe.triggers:
+		assert(t.seq==1)
+	assert(probe.hits==0)
+	g.foes.clear()
+	print("PASS manual fire, secondary slots and CU-002")
 	for index in [1,2]:
 		var sample = Arena.new()
 		g.add_child(sample)
@@ -35,13 +52,13 @@ static func run(g,h):
 		team[i] = h.duplicate(true)
 		team[i].skills = [0,1,2,3,4]
 		team[i].loot = [1,2,3,1]
-	for i in 48:
-		mob[i] = {"pos":Vector3(-21.75,22,12),"hp":5100,"kind":i%8}
+	for i in g.MAX_FOES:
+		mob[i] = {"pos":Vector3(-42.75,22,41),"hp":5100,"kind":i%8}
 	for i in 12:
 		devices[i] = mob[i]
 	var frame = State.encode(team,mob,devices)
 	var groups = State.decode(frame)
-	assert(frame.size()<1200 and groups[1][47].pos==mob[47].pos and groups[0][5].loot==team[5].loot and groups[2].size()==12)
+	assert(frame.size()<1200 and groups[1][55].pos==mob[55].pos and groups[0][5].loot==team[5].loot and groups[2].size()==12)
 	print("Max snapshot bytes ",frame.size())
 	for kind in 5:
 		var model = Node3D.new()
@@ -163,8 +180,15 @@ static func run(g,h):
 	g.collect()
 	assert(h.fund==120)
 	g.drop_loot(Vector3(15,1,1),101)
-	g.remaining = 0
-	g.simulate(.01)
+	g.reinforcements_enabled = false
+	g.update_phase(.01)
+	assert(g.phase=="fight" and g.phase_time>24)
+	g.spawn(6,Vector3(0,4,-15))
+	g.phase_time = .01
+	g.update_phase(.02)
+	assert(g.phase=="fight" and g.phase_time==0)
+	g.foes.clear()
+	g.update_phase(.02)
 	assert(g.phase=="shop" and h.award==70 and h.fund==190)
 	g.store_ui.update(h)
 	var first = g.store_ui.content.get_child(0).get_child(0)
@@ -195,15 +219,30 @@ static func run(g,h):
 		for step in 4800:
 			if g.phase!="fight":
 				break
+			var progress = fmod(step*.025*6.8,84.0)
+			h.pos = Vector3(-2.5 if progress<42 else 2.5,.05,absf(progress-42)-21)
+			if g.foes and h.deploy<=0:
+				g.deploy()
 			if g.foes:
-				var e = g.foes.values()[0]
-				if e.kind>=6 and not e.kind in bosses:
-					bosses.append(e.kind)
-				h.fire = true
-				h.aim = (e.pos-h.pos-Vector3.UP*1.55).normalized()
+				var origin = h.pos+Vector3.UP*1.55
+				var best = INF
+				h.fire = false
+				for e in g.foes.values():
+					if e.kind>=6 and not e.kind in bosses:
+						bosses.append(e.kind)
+					var distance = e.pos.distance_squared_to(origin)
+					if distance<best and g.visible_from(origin,e.pos):
+						best = distance
+						h.fire = true
+						h.aim = (e.pos-origin).normalized()
 			g.update_phase(.025)
+		print("wave ",wave," hp ",h.hp," kills ",h.kills," phase ",g.phase)
 		if wave<5:
 			assert(g.phase=="shop")
+			while h.dna>=eco.tuition(h.spent[3]):
+				g.order("train",3)
+			if wave<4:
+				g.order("path",[1,3][wave-2])
 			g.order("ready",0)
 			g.update_phase(.01)
 	assert(g.ended and h.hp>0 and bosses==[6,7])
@@ -217,6 +256,11 @@ static func layout(g,h):
 	print("Layout menu ",box.get_combined_minimum_size()," viewport ",rect.size)
 	assert(box.get_combined_minimum_size().y<=648)
 	g.start(0)
+	g.draw_hud(g.personal())
+	await g.get_tree().process_frame
+	assert(g.readout.get_rect().end.x < g.timer_label.position.x)
+	assert(g.timer_label.get_rect().end.x < g.ammo_label.position.x)
+	assert(g.ammo_label.get_rect().end.x <= rect.size.x)
 	g.end_wave()
 	h = g.personal()
 	for i in 4:
@@ -278,7 +322,10 @@ static func tap(key):
 
 static func playthrough(g):
 	await g.get_tree().process_frame
+	assert(g.pages.home.visible and not g.pages.solo.visible)
+	g.pages.home.get_child(1).pressed.emit()
 	var menu = g.hero.get_parent()
+	assert(menu.visible)
 	for node in menu.get_children():
 		if node is Button and node.text=="Одиночный забег":
 			node.pressed.emit()
@@ -290,6 +337,16 @@ static func playthrough(g):
 	await g.get_tree().physics_frame
 	assert(g.phase=="fight")
 	var h = g.personal()
+	var clock = g.phase_time
+	tap(KEY_TAB)
+	tap(KEY_B)
+	await g.get_tree().physics_frame
+	assert(not g.menu_open and not g.store_ui.visible and g.phase_time<clock)
+	tap(KEY_ESCAPE)
+	clock = g.phase_time
+	await g.get_tree().physics_frame
+	assert(g.menu_open and g.phase_time<clock)
+	tap(KEY_ESCAPE)
 	tap(KEY_Q)
 	assert(g.constructs.size()==1)
 	var mouse = InputEventMouseButton.new()
@@ -297,15 +354,43 @@ static func playthrough(g):
 	mouse.pressed = true
 	Input.parse_input_event(mouse)
 	Input.flush_buffered_events()
-	for frame in 2000:
+	var keys_down = {}
+	for frame in 3150:
 		if g.phase=="shop":
 			break
 		if g.foes:
+			var origin = g.player.eye.global_position
 			var target = g.foes.values()[0].pos
-			var dir = (target-g.player.eye.global_position).normalized()
+			var best = INF
+			for enemy in g.foes.values():
+				var distance = enemy.pos.distance_squared_to(origin)
+				if distance<best and g.visible_from(origin,enemy.pos):
+					target = enemy.pos
+					best = distance
+			if h.deploy<=0:
+				tap(KEY_Q)
+			var dir = (target-origin).normalized()
 			g.player.rotation.y = atan2(-dir.x,-dir.z)
 			g.player.eye.rotation.x = asin(dir.y)
+			var progress = fmod(frame/60.0*6.8+10,76.0)
+			var waypoint = Vector3(-2.5 if progress<38 else 2.5,0,absf(progress-38)-19)
+			var walk = g.player.basis.inverse()*(waypoint-g.player.position)
+			var desired = {KEY_W:walk.z<-.15, KEY_S:walk.z>.15, KEY_A:walk.x<-.15, KEY_D:walk.x>.15}
+			for key in desired:
+				if desired[key]!=keys_down.get(key,false):
+					var press = InputEventKey.new()
+					press.physical_keycode = key
+					press.pressed = desired[key]
+					Input.parse_input_event(press)
+			keys_down = desired
+			Input.flush_buffered_events()
 		await g.get_tree().physics_frame
+	for key in keys_down:
+		var release = InputEventKey.new()
+		release.physical_keycode = key
+		Input.parse_input_event(release)
+	Input.flush_buffered_events()
+	print("Controls wave ",g.phase," kills ",h.kills," HP ",h.hp)
 	assert(g.phase=="shop" and g.store_ui.visible and h.kills>=8)
 	mouse.pressed = false
 	Input.parse_input_event(mouse)
@@ -352,7 +437,7 @@ static func restore(g):
 	var unique = {}
 	for stream in g.sound.bank.values():
 		var bytes = stream.data
-		assert(bytes.size()>2048 and stream.mix_rate==16000)
+		assert(bytes.size()>2048 and stream.mix_rate==24000)
 		if stream.loop_mode:
 			assert(stream.loop_end==bytes.size()/2)
 		var peak = 0
@@ -371,4 +456,70 @@ static func restore(g):
 		assert(mob.get_child_count()==3)
 		mob.free()
 	print("PASS restore, 54 PCM streams, 9 weapons, 8 enemies")
+	g.end_check()
+
+static func parkour(g):
+	# Simulate five spawn schedules in a single tick without stacking audio voices.
+	g.sound.gain(0)
+	g.map_choice.select(1)
+	g.start(0)
+	var a = g.arena
+	var h = g.personal()
+	var p = g.player
+	assert(a.walls.size()==4 and a.decks.size()==44 and a.ropes.size()==8)
+	var old = a.walls[0].position.y
+	p.position = a.pads[0]+Vector3.UP*.1
+	var peak = 0.0
+	for frame in 80:
+		await g.get_tree().physics_frame
+		peak = maxf(peak,p.position.y)
+	assert(peak>8 and absf(old-a.walls[0].position.y)>1)
+	print("PASS launch peak ",peak)
+	g.set_physics_process(false)
+	p.position = Vector3(34,1.53,15.44)
+	p.velocity = Vector3.ZERO
+	p.step(.016,7,false,Vector2.UP)
+	assert(p.try_climb(Vector3.BACK))
+	for i in 25:
+		p.step(.016,7,false,Vector2.ZERO)
+	assert(p.position.y>=2.49 and p.position.z<15)
+	print("PASS mantle ",p.position)
+	p.position = Vector3(11.09,6,-9)
+	p.velocity = Vector3.ZERO
+	for i in 30:
+		p.step(1./60,7,false,Vector2(.6,-.8))
+	assert(p.wall_running and p.position.z< -12)
+	p.step(1./60,7,true,Vector2.UP)
+	assert(p.velocity.x<0 and p.velocity.y>0)
+	print("PASS moving wall jump ",p.velocity)
+	h.pos = Vector3(0,0,10)
+	# A pursuer under the summit must go around the edge, never through the slab.
+	var summit = Vector3(24,10.85,-26)
+	var mob = {"pos":summit-Vector3.UP*2}
+	var goal = summit+Vector3.UP*1.25
+	for tick in 500:
+		g.pursue(mob,goal,.055)
+		var d = mob.pos-summit
+		assert(absf(d.x)>=5 or absf(d.z)>=4.5 or d.y>=0 or d.y<=-.8)
+	assert(mob.pos.distance_to(goal)<.3)
+	print("PASS platform detour")
+	for w in range(1,6):
+		g.wave = w
+		g.start_fight()
+		var high = 0
+		var total = 0
+		var last_spawn = 0.0
+		while g.phase_time>0:
+			g.reinforcements([h],1./60)
+			for foe in g.foes.values():
+				assert(foe.pos.distance_to(h.pos)>=8)
+				if foe.pos.y>3:
+					high += 1
+				total += 1
+				last_spawn = g.phase_time
+			g.foes.clear()
+			g.phase_time -= 1./60
+		print("Wave ",w," total ",total," high ",high," last seconds ",last_spawn)
+		assert(total>=200 and high>=4 and last_spawn<8)
+	print("PASS parkour")
 	g.end_check()

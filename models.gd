@@ -33,7 +33,20 @@ static func populate(a,b,category,k,marker=true):
 
 static func animate(body,category,k,time,moving):
 	var flying = category==0 and k in [1,3,6]
-	var cycle = time*(16 if flying else 8)
+	var cycle = time*(17 if flying else (6 if k in [2,7] else 11))
+	if category==0:
+		var core = body.get_child(0)
+		var pulse = sin(cycle)
+		core.position.y = .13*sin(time*4) if flying else absf(pulse)*(.087 if moving else .016)
+		core.rotation.z = pulse*(.09 if moving else .027)
+		core.rotation.x = .085*cos(cycle*2) if moving else .04*sin(time*3)
+		for j in range(1,body.get_child_count()):
+			var limb = body.get_child(j)
+			var side = 1 if j==1 else -1
+			limb.rotation.z = side*pulse*(.72 if k==1 else .45) if flying else side*.09*cos(cycle)
+			limb.rotation.x = side*pulse*(.55 if moving else .12)
+			limb.position.y = .092+core.position.y+.085*maxf(0,side*cos(cycle)) if moving else .092+core.position.y
+		return
 	body.get_child(0).position.y = sin(time*3)*(.065 if flying else .018)
 	for i in range(1,body.get_child_count()):
 		var part = body.get_child(i)
@@ -100,9 +113,9 @@ static func hero(g,joints,k,marker):
 			var fist = elbow+Vector3(-s*.048,-.2+j*.37,-.18)
 			g.shell(shoulder,.19,.151,.22,PLATE)
 			g.rod(shoulder,elbow,.128,.096,IRON if k==3 else skin)
-			g.rod(elbow,fist,.144,.103,DARK)
+			g.rod(elbow,fist,.144,.103,DARK,6,1.0,false)
 			g.shell(fist,.16 if k==2 else .113,.119,.13,skin if k==2 else IRON)
-			g.rod(elbow,elbow.lerp(fist,.22),.152,.148,FIRE)
+			g.rod(elbow.lerp(fist,-.015),elbow.lerp(fist,.22),.152,.148,FIRE)
 		if k==3:
 			g.rod(Vector3(s*.53,1.3,0),Vector3(s*.53,1.3,-.48),.145,.116,IRON)
 		if k==0 and s==1:

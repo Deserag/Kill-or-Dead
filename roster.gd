@@ -18,6 +18,9 @@ func _ready():
 	stage.add_child(camera)
 	camera.position = Vector3(0,1.43,-4.8)
 	camera.look_at(Vector3.UP*1.08)
+	camera.near = .5
+	camera.far = 12
+	viewport.msaa_3d = Viewport.MSAA_4X
 	camera.fov = 33
 	var key = DirectionalLight3D.new()
 	stage.add_child(key)
@@ -27,8 +30,8 @@ func _ready():
 	var rim = DirectionalLight3D.new()
 	stage.add_child(rim)
 	rim.rotation_degrees = Vector3(-24,-45,0)
-	rim.light_color = Color("ff3849")
-	rim.light_energy = 2.3
+	rim.light_color = Color("ffb580")
+	rim.light_energy = .84
 	for i in 2:
 		var disk = MeshInstance3D.new()
 		disk.mesh = CylinderMesh.new()
@@ -50,5 +53,5 @@ func select(kind):
 	Models.populate(stage,fighter,1,kind,false)
 
 func _process(_dt):
-	fighter.rotation.y = 0.54*sin(Time.get_ticks_msec()*0.001)
+	fighter.rotation.y = -.32
 	Models.animate(fighter,1,selected,Time.get_ticks_msec()*.001,false)
