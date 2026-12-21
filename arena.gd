@@ -1,5 +1,6 @@
 extends Node3D
 
+var meshes = {}
 const NAMES = ["Сосновый бор", "Спираль", "Соляной карьер"]
 const GOLD = Color("ffc65c")
 var ropes = []
@@ -48,7 +49,7 @@ func build(index):
 	var sky = WorldEnvironment.new()
 	var env = Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = [Color("481936"),Color("211632"),Color("701933")][index]
+	env.background_color = [Color("240f26"),Color("211632"),Color("39152b")][index]
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color("c2a9eb")
 	env.ambient_light_energy = 0.62
@@ -59,6 +60,7 @@ func build(index):
 	add_child(sun)
 	sun.rotation_degrees = Vector3(-54,-32,0)
 	platform(0,0,0,44,44)
+	stadium(index)
 	for side in [-1,1]:
 		brick(self,Vector3(22*side,2,0),Vector3(1,4,44),stone,true)
 		brick(self,Vector3(0,2,22*side),Vector3(44,4,1),stone,true)
@@ -95,3 +97,45 @@ func build(index):
 				for i in 6:
 					platform(side*(10+i*2),1.25*(i+1),0,2,34-i*3)
 			cable(Vector3(-20,9.5,8),Vector3(20,9.5,8))
+
+# Decorative geometry has no colliders. One mesh for the entire skyline.
+func stadium(index):
+	var g = preload("res://forge.gd").new()
+	var rng = RandomNumberGenerator.new()
+	rng.seed = 308+index
+	var accent = [Color("ff414c"),Color("c14cff"),Color("ff7838")][index]
+	var center = Vector3(17,39,-104)
+	for layer in 5:
+		var p = center+Vector3.BACK*layer*.16
+		var r = [25,22,20,19,18.3][layer]
+		g.rod(p,p+Vector3.BACK*.06,r,r,[accent.darkened(.78),accent.darkened(.48),accent,Color("ffe486"),Color("130e21")][layer],64)
+	for i in 550:
+		var p = Vector3(rng.randf_range(-1,1),rng.randf_range(.04,1),rng.randf_range(-1,1)).normalized()*154
+		g.rod(p,p+Vector3.UP*.19,rng.randf_range(.042,.19),0,Color("c7b9ef"),4)
+	for i in 48:
+		var angle = TAU*i/48
+		var axis = Vector3(cos(angle),0,sin(angle))
+		var tangent = axis.cross(Vector3.UP)
+		for tier in 3:
+			var p = axis*(34+tier*3)+Vector3.UP*(4+tier*2)
+			var span = tangent*(2.32+tier*.2)
+			g.rod(p-span,p+span,1.42,1.42,Color("271936"),6)
+			var trim = p-axis*1.41
+			g.rod(trim-span,trim+span,.07,.07,accent,4)
+			for j in 5:
+				var seat = p+span*(j*.38-.8)+Vector3.UP*1.2
+				var head = seat+Vector3.UP*rng.randf_range(.46,1.08)
+				g.rod(seat,head,.41,.19,Color("100c1e"),4)
+				g.rod(head-axis*.2,head-axis*.24,.065,.067,accent,4)
+		if i%4==0:
+			var base = axis*39
+			g.rod(base,base+Vector3.UP*19,2.7,.31,Color("191327"),5)
+			g.rod(base+Vector3.UP*19,base+Vector3.UP*21,.32,0,accent,5)
+		for radius in [3.7,9.3,18.6]:
+			var p = axis*radius+Vector3.UP*.032
+			var edge = tangent*radius*.0657
+			g.rod(p-edge,p+edge,.024,.024,top.lightened(.18),4,.45)
+	var skyline = MeshInstance3D.new()
+	skyline.mesh = g.bake(true)
+	skyline.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(skyline)

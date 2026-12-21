@@ -4,6 +4,7 @@ const Models = preload("res://models.gd")
 const Arena = preload("res://arena.gd")
 var stage = Arena.new()
 var fighter
+var selected = 0
 var viewport = SubViewport.new()
 
 func _ready():
@@ -41,6 +42,7 @@ func _ready():
 	select(0)
 
 func select(kind):
+	selected = kind
 	if fighter:
 		fighter.queue_free()
 	fighter = Node3D.new()
@@ -49,3 +51,4 @@ func select(kind):
 
 func _process(_dt):
 	fighter.rotation.y = 0.54*sin(Time.get_ticks_msec()*0.001)
+	Models.animate(fighter,1,selected,Time.get_ticks_msec()*.001,false)

@@ -26,6 +26,9 @@ var gun
 var melee = false
 var flash
 var recoil = 0.0
+var loading = false
+var tilt = 0.0
+var stride = 0.0
 
 func setup(arena,weapon,kind):
 	var collider = CollisionShape3D.new()
@@ -45,25 +48,61 @@ func equip(arena,weapon,kind):
 		gun.queue_free()
 	gun = Node3D.new()
 	eye.add_child(gun)
-	melee = weapon in [3,4,5,6]
+	melee = weapon in [3,4,5,6,8]
 	var dark = Color("292130")
 	var tint = Color(preload("res://models.gd").TINT[kind])
-	arena.brick(gun,Vector3(0,-0.09,0.07),Vector3(0.11,0.14,0.14),tint)
-	arena.brick(gun,Vector3(0,-0.07,0.08),Vector3(0.075,0.19,0.095),dark)
-	if weapon in [3,4,5,6]:
-		arena.brick(gun,Vector3(0,0.08,0),Vector3(0.04,0.43,0.04),dark)
-		if weapon==3:
-			arena.brick(gun,Vector3(0,0.24,0),Vector3(0.065,0.45,0.035),Color("ff4a42"))
-		elif weapon==4:
-			arena.brick(gun,Vector3(0,0.23,0),Vector3(0.19,0.13,0.22),arena.GOLD)
-		else:
-			arena.brick(gun,Vector3(0,0.25,0),Vector3.ONE*0.12,Color("be73ff") if weapon==5 else Color("ea2244")).rotation.z = 0.7
+	var bone = Color("d7c6a9")
+	var glow = Color("ff6322")
+	var steel = Color("685c74")
+	var g = preload("res://forge.gd").new()
+	g.rod(Vector3(.08,-.24,.24),Vector3(0,-.093,.07),.08,.055,tint)
+	g.shell(Vector3(0,-.086,.066),.064,.076,.087,dark)
+	for j in 3:
+		g.shell(Vector3(-.052,-.06-j*.03,.042),.024,.016,.045,bone)
+	if melee:
+		g.rod(Vector3(0,-.23,.063),Vector3(0,.24,0),.026,.018,steel)
+		g.rod(Vector3(-.1,.068,.024),Vector3(.1,.068,.024),.023,.023,bone)
+		match weapon:
+			3:
+				g.rod(Vector3(0,.07,.02),Vector3(0,.47,-.047),.065,0,bone,4,.46)
+				g.rod(Vector3(-.016,.07,.047),Vector3(0,.45,-.04),.025,0,glow,4)
+			4:
+				g.rod(Vector3(0,.234,-.163),Vector3(0,.234,.117),.105,.091,steel,8)
+				for z in [-.15,.064]:
+					g.rod(Vector3(0,.234,z),Vector3(0,.234,z+.038),.114,.114,glow,8)
+			5,6:
+				var crystal = Color("c975ff") if weapon==5 else Color("ff184d")
+				g.rod(Vector3(0,.176,0),Vector3(0,.31,0),.016,.072,crystal,5)
+				g.rod(Vector3(0,.31,0),Vector3(0,.42,0),.072,0,crystal,5)
+				for side in [-1,1]:
+					g.rod(Vector3(0,.145,0),Vector3(.118*side,.35,0),.043,0,bone)
+			8:
+				for side in [-1,1]:
+					var tip = Vector3(.123*side,.34,0)
+					g.rod(Vector3(0,.2,0),tip,.046,.023,steel)
+					g.rod(tip,Vector3(.074*side,.18,0),.027,0,bone)
 	else:
-		arena.brick(gun,Vector3.ZERO,Vector3(0.13,0.12,0.36),Color("635471"))
-		arena.brick(gun,Vector3(0,0.065,0),Vector3(0.025,0.012,0.21),arena.GOLD)
-		for i in (2 if weapon==1 else 1):
-			arena.brick(gun,Vector3((i-0.5 if weapon==1 else 0)*0.065,0,-0.22),Vector3(0.06,0.07,0.4 if weapon==2 else 0.2),dark)
-	flash = arena.brick(gun,Vector3(0,0,-0.35),Vector3.ONE*0.09,arena.GOLD)
+		g.rod(Vector3(0,0,.12),Vector3(0,0,-.21),.089,.068,steel,8)
+		g.shell(Vector3(0,.025,.042),.078,.06,.076,dark)
+		g.shell(Vector3(0,.088,.054),.03,.016,.041,bone)
+		for i in 4:
+			g.shell(Vector3(-.069,.042,.08-i*.031),.011,.023,.009,glow)
+		var length = [.39,.32,.56,0,0,0,0,.295][weapon]
+		for i in (2 if weapon in [1,2] else 1):
+			var x = (i-.5)*.084 if weapon in [1,2] else 0
+			g.rod(Vector3(x,0,-.14),Vector3(x,0,-length),.045,.033,dark,8)
+			for j in (6 if weapon==2 else 2):
+				var z = -length+.016+j*.035
+				g.rod(Vector3(x,0,z),Vector3(x,0,z+.017),.048,.048,Color("59ffed") if weapon==2 else bone,8)
+		if weapon==7:
+			g.rod(Vector3(-.069,-.05,0),Vector3(-.15,-.05,0),.096,.085,steel,10)
+		if weapon==0:
+			g.rod(Vector3(0,.108,0),Vector3(0,.108,-.14),.044,.049,dark,8)
+			g.rod(Vector3(0,.108,0),Vector3(0,.108,.004),.032,.032,glow,8)
+	var shell = MeshInstance3D.new()
+	shell.mesh = g.bake()
+	gun.add_child(shell)
+	flash = arena.brick(gun,Vector3(0,0,-.57 if weapon==2 else -.39),Vector3.ONE*.083,arena.GOLD)
 	flash.hide()
 
 func attach(cables):
@@ -81,9 +120,13 @@ func attach(cables):
 
 func step(dt,speed,jump,axis_override=null):
 	recoil = max(0.0,recoil-dt)
-	gun.position = Vector3(0.24,-0.21,-0.49+recoil)
+	tilt = move_toward(tilt,1 if loading else 0,dt*5)
+	var gait = minf(1,get_real_velocity().length()*.14) if is_on_floor() else 0.0
+	stride += gait*dt*9
+	gun.position = Vector3(.24+.011*gait*sin(stride),-.21-.069*tilt+.008*gait*cos(stride*2),-.49+recoil)
 	flash.visible = recoil>0.045 and not melee
-	gun.rotation.x = -recoil*12 if melee else 0
+	gun.rotation.x = -recoil*12 if melee else recoil*.95
+	gun.rotation.z = (.16 if melee else -.045)+tilt*.73
 	var axis = Vector2(int(Input.is_physical_key_pressed(KEY_D))-int(Input.is_physical_key_pressed(KEY_A)),int(Input.is_physical_key_pressed(KEY_S))-int(Input.is_physical_key_pressed(KEY_W))).normalized()
 	if axis_override != null:
 		axis = axis_override

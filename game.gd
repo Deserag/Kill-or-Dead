@@ -87,7 +87,20 @@ func options(parent,items):
 	parent.add_child(select)
 	return select
 
+var sound = preload("res://sound.gd").new()
+const Checkpoint = preload("res://checkpoint.gd")
+var regular_game = OS.get_cmdline_user_args().is_empty()
+var prefs = ConfigFile.new()
+var audio_gate = {}
+
+func preference(key,value):
+	prefs.set_value("options",key,value)
+	if OS.get_cmdline_user_args().is_empty():
+		prefs.save("user://settings.cfg")
+
 func _ready():
+	add_child(sound)
+	prefs.load("user://settings.cfg")
 	var layer = CanvasLayer.new()
 	add_child(layer)
 	var bg = ColorRect.new()
@@ -105,18 +118,37 @@ func _ready():
 	row.add_child(box)
 	box.custom_minimum_size.x = 480
 	box.add_theme_constant_override("separation",5)
-	label(box,"KILL / OR DEAD    0.2",46,Arena.GOLD)
+	label(box,"KILL / OR DEAD    0.3",46,Arena.GOLD)
 	label(box,"Арена, гладиатор, оружие и первый путь",16,Color("f88365"))
 	map_choice = options(box,Arena.NAMES)
 	hero = options(box,Kit.HEROES)
 	hero.item_selected.connect(preview.select)
+	hero.item_selected.connect(func(i): sound.cue("voice%d"%i))
 	weapon = options(box,Kit.WEAPONS+["Крюк-кошка"])
 	path_choice = options(box,SKILLS)
 	low = CheckBox.new()
 	low.text = "Экономный режим   /   70% разрешения 3D"
-	low.button_pressed = true
+	low.button_pressed = prefs.get_value("options","low",true)
+	low.toggled.connect(func(on): preference("low",on))
 	box.add_child(low)
-	button(box,"Одиночный забег",start.bind(0))
+	var mixer = HBoxContainer.new()
+	box.add_child(mixer)
+	label(mixer,"Звук",16)
+	var volume = HSlider.new()
+	volume.custom_minimum_size.x = 280
+	volume.value = prefs.get_value("options","volume",70)
+	mixer.add_child(volume)
+	var percent = label(mixer,"%d%%"%volume.value,16)
+	sound.gain(volume.value)
+	volume.value_changed.connect(func(value):
+		sound.gain(value)
+		percent.text = "%d%%"%value
+		preference("volume",value)
+		sound.cue("chip",null,-14,140))
+	var saved = Checkpoint.read_run() if regular_game else {}
+	if saved:
+		button(box,"Продолжить  •  %s  /  волна %d"%[Arena.NAMES[saved.map],saved.wave],resume_run.bind(saved))
+	button(box,"Одиночный забег" if not saved else "Новый забег (заменит сохранение)",start.bind(0))
 	button(box,"Создать игру до 6 игроков",start.bind(1))
 	address = LineEdit.new()
 	address.placeholder_text = "IP ведущего     •     UDP 27840"
@@ -173,6 +205,8 @@ func _ready():
 				get_tree().quit()
 			else:
 				preload("res://tests.gd").playthrough.call_deferred(self)
+		elif test=="restore":
+			preload("res://tests.gd").restore.call_deferred(self)
 		elif test=="layout":
 			preload("res://tests.gd").layout.call_deferred(self,null)
 		elif test=="load":
@@ -269,6 +303,8 @@ func begin(index,spawn_point):
 	get_viewport().scaling_3d_scale = 0.7 if low.button_pressed else 1.0
 	hud.show()
 	playing = true
+	sound.bed.play()
+	sound.cue("voice%d"%hero.selected)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	print("Arena ",index," peer ",multiplayer.get_unique_id())
 
@@ -445,6 +481,8 @@ func change_phase(stage):
 	if phase==stage:
 		return
 	phase = stage
+	sound.cue(stage,null,-11)
+	sound.bed.volume_db = -18 if stage=="fight" else -26
 	jumping = false
 	if stage!="end" and playing and not ended:
 		open_shop(stage=="shop")
@@ -453,6 +491,22 @@ func change_phase(stage):
 	if multiplayer.is_server():
 		for id in heroes:
 			send_profile(id)
+
+func snapshot_run():
+	return {"wave":wave,"map":map_choice.selected,"hero":heroes[1],"devices":constructs,"counter":construct_id}
+
+func resume_run(saved):
+	if joining or playing:
+		return
+	map_choice.select(saved.map)
+	hero.select(saved.hero.kind)
+	weapon.select(saved.hero.gun)
+	heroes[1] = saved.hero
+	constructs = saved.devices
+	construct_id = saved.counter
+	wave = saved.wave-1
+	begin(saved.map,saved.hero.pos)
+	start_prep()
 
 func start_prep():
 	wave += 1
@@ -484,6 +538,8 @@ func start_prep():
 		else:
 			d.delay = 0
 			d.hp = 100
+	if regular_game and not network and not Checkpoint.save_run(snapshot_run()):
+		heroes[1].message = "Не удалось записать контрольную точку"
 	change_phase("prep")
 
 func start_fight():
@@ -578,6 +634,11 @@ func collect():
 				winner = h
 				distance = dist
 		if winner:
+			var owner = heroes.find_key(winner)
+			if owner==1:
+				sound.cue("chip",null,-17,130)
+			elif network:
+				hear.rpc_id(owner,"chip",d.pos,owner,-17)
 			winner.fund += roundi(d.amount*winner.cash_rate)
 			drops.erase(key)
 
@@ -603,7 +664,25 @@ func place(id):
 	constructs[construct_id] = {"kind":2,"pos":pos,"owner":id,"slot":h.selected,"time":9999.0,"delay":0.0,"code":code}
 	h.message = "Установлено • "+eco.title(code)
 
+# Only the host emits combat sounds. Throttle before transmission.
+func broadcast_sound(key,pos,owner=0,level=-10,interval=90):
+	var token = key+str(owner)
+	var now = Time.get_ticks_msec()
+	if audio_gate.get(token,0)>now:
+		return
+	audio_gate[token] = now+interval
+	if network:
+		hear.rpc(key,pos,owner,level)
+	else:
+		hear(key,pos,owner,level)
+
+@rpc("authority","call_local","unreliable")
+func hear(key:String,pos:Vector3,owner:int,level:int):
+	if playing and not ended:
+		sound.cue(key,null if multiplayer.get_unique_id()==owner else pos,level)
+
 func reload_weapon(h,t):
+	broadcast_sound("load",h.pos,heroes.find_key(h),-13,240)
 	var row = eco.item(t.code)
 	t.loading = row.reload*max(.15,1-.15*n(h,"MO-012")+.3*n(h,"TR-036"))/max(.25,1+.005*h.stats[1]+.06*n(h,"BO-040"))
 	t.wait = 0.0
@@ -651,6 +730,10 @@ func fire_weapon(id,h,t,aim,manual):
 	var melee = row.mag==0
 	var magic = tag.begins_with("MA")
 	var bullet = tag.begins_with("FI")
+	var voice = eco.START.find(tag)
+	if voice<0:
+		voice = 5 if magic else 3 if melee else 7 if bullet else 2
+	broadcast_sound(sound.TYPES[voice],h.pos,id,-9 if manual else -16)
 	var haste = 1.0-.12*n(h,"TR-026")-.1*n(h,"TR-049")
 	if melee:
 		haste += .005*h.stats[0]+.06*n(h,"BO-027")+.08*n(h,"MO-028")+.25*n(h,"TR-027")
@@ -883,6 +966,7 @@ func visible_from(origin,target):
 	return get_world_3d().direct_space_state.intersect_ray(ray).is_empty()
 
 func spawn(kind,pos):
+	broadcast_sound("call%d"%kind,pos,0,-6 if kind>=6 else -14,950)
 	serial += 1
 	var hp = Kit.HEALTH[kind]*(1.0+(heroes.size()-1)*(0.65 if kind>=6 else 0.12))
 	foes[serial] = {"kind":kind,"pos":pos,"hp":hp,"timer":3.0,"stun":0.0,"acid":0.0,"frost":0.0,"weak":0.0,"poison":0.0,"burn":0.0,"bleed":0.0,"source":0,"dot":0.0,"mark":0.0}
@@ -909,6 +993,7 @@ func hurt(key,power,id):
 	e.hp -= actual
 	if e.hp>0:
 		return
+	broadcast_sound("fall%d"%e.kind,e.pos,0,-11,230)
 	foes.erase(key)
 	var special = int(h.movement>0)+int(h.hp<=h.maxhp*.1)
 	h.kills += 1
@@ -1046,6 +1131,7 @@ func update_devices(dt):
 		targets.sort_custom(func(a,b):return a[0]<b[0])
 		var target = targets[0][1]
 		var point = foes[target].pos
+		broadcast_sound("spark" if d.kind==1 else "auto",d.pos,0,-15,175)
 		if tag in ["ST-014","ST-018","ST-019"]:
 			make_device(d.owner,1,d.pos)
 			constructs[construct_id].power = power
@@ -1201,6 +1287,8 @@ func impact(h,id,kind,attacker):
 	if h.timers.get("land",0)>0:
 		h.armor += 8
 	strike(h,kind)
+	if h.hp<prior:
+		broadcast_sound("pain%d"%h.kind,h.pos,id,-7,360)
 	h.armor = armor
 	h.flags.last_type = kind
 	h.timers.adapt = 4
@@ -1352,8 +1440,11 @@ func simulate(dt):
 			bait.hp = bait.get("hp",100)-20*dt
 			continue
 		var dist = enemy.pos.distance_to(goal)
+		var before = enemy.timer
 		enemy.timer -= dt
 		var kind = enemy.kind
+		if kind>=5 and before>.65 and enemy.timer<=.65:
+			broadcast_sound("call%d"%kind,enemy.pos,0,-4,350)
 		var speed = Kit.PACE[kind]*(.65 if enemy.frost>0 else 1.0)
 		if kind==6 and enemy.timer<=0 and foes.size()<46:
 			enemy.timer = 5
@@ -1385,6 +1476,8 @@ func simulate(dt):
 		end_wave()
 
 func finish(won):
+	if won and regular_game and not network and FileAccess.file_exists(Checkpoint.PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(Checkpoint.PATH))
 	if network:
 		result_screen.rpc(won)
 	else:
@@ -1392,6 +1485,8 @@ func finish(won):
 
 @rpc("authority","call_local","reliable")
 func result_screen(won):
+	sound.bed.stop()
+	sound.cue("win" if won else "loss",null,-6)
 	ended = true
 	phase = "end"
 	store_ui.hide()
@@ -1463,7 +1558,10 @@ func input_frame(h,id,dt):
 		player.extra_jumps = n(h,"TR-044")
 		player.dash_max = 1+2*n(h,"TR-012")-n(h,"TR-040")
 		player.dash_recovery = 2*(1+.4*n(h,"TR-012"))/(1+.08*n(h,"BO-024"))
+		var grounded = player.is_on_floor()
+		player.loading = h.triggers[0].loading>0
 		player.step(dt,h.speed,jumping)
+		sound.motion(player,h.kind,dt,jumping,grounded)
 		jumping = false
 		if held and local_fire<=0 and h.triggers[0].loading<=0:
 			player.recoil = .09
@@ -1537,6 +1635,7 @@ func grapple(aim:Vector3):
 				team = group==heroes
 	if target<0 and not hit:
 		return
+	broadcast_sound("hook",origin,id)
 	h.hook = (8.0 if tier==1 else 6.0)/(1+int(tier>=4)+n(h,"UN-027"))
 	if target<0:
 		drag_peer(id,hit.position+hit.normal*.7)
@@ -1577,8 +1676,10 @@ func _physics_process(dt):
 	if h and h.hits!=last_hits:
 		last_hits = h.hits
 		hud_flash = .12
+		sound.cue("hit",null,-16)
 	hud_flash -= dt
 	cross.text = "×" if hud_flash>0 else "+"
+	cross.modulate = Arena.GOLD if hud_flash>0 else Color.WHITE
 	if h:
 		input_frame(h,id,dt)
 	if multiplayer.is_server():
@@ -1616,13 +1717,29 @@ func sync_models(data,models,category,dt):
 			body.position = item.pos
 			Models.populate(arena,body,category,item.kind)
 		var model = models[key]
+		var offset = item.pos-model.position
+		if category<2:
+			Models.animate(model,category,item.kind,Time.get_ticks_msec()*.001+key%23,offset.length_squared()>.002)
+			if category==1 and offset.x*offset.x+offset.z*offset.z>.001:
+				model.rotation.y = atan2(-offset.x,-offset.z)
 		model.position = model.position.lerp(item.pos,min(1.0,dt*22))
 		if category==1:
 			model.visible = item.hp>0
 		elif category==0:
+			if item.hp<model.get_meta("last_hp",item.hp):
+				model.rotation.x = -.24
+			model.set_meta("last_hp",item.hp)
+			model.rotation.x = move_toward(model.rotation.x,0,dt*1.8)
 			model.rotation.y = atan2(player.position.x-model.position.x,player.position.z-model.position.z)
 		else:
 			model.rotate_y(dt*2)
+
+func end_check():
+	set_physics_process(false)
+	await get_tree().create_timer(.12).timeout
+	sound.silence()
+	await get_tree().create_timer(.2).timeout
+	get_tree().quit()
 
 func run_checks(id,h):
 	if test=="smoke":
@@ -1631,7 +1748,7 @@ func run_checks(id,h):
 			get_tree().quit(1)
 			return
 		print("PASS smoke")
-		get_tree().quit()
+		end_check()
 	elif test=="client" and heroes.size()==6:
 		assert(id!=1 and h.kind==test_slot%5 and arena.ropes.size()==4)
 		player.position.x = test_slot
@@ -1682,7 +1799,7 @@ func run_checks(id,h):
 			test_done.rpc()
 			print("PASS host")
 			await get_tree().create_timer(.6).timeout
-			get_tree().quit()
+			end_check()
 
 @rpc("authority","reliable")
 func test_done():
@@ -1693,4 +1810,4 @@ func test_done():
 			return
 		print("PASS client ",test_slot)
 		test = ""
-		get_tree().quit()
+		end_check()

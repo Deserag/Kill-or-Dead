@@ -229,7 +229,7 @@ static func layout(g,h):
 		assert(size.x<=1152 and size.y<=648)
 		assert(g.store_ui.position.x>=0 and g.store_ui.position.y>=0)
 	print("PASS layout")
-	g.get_tree().quit()
+	g.end_check()
 
 static func load_test(g):
 	g.start(0)
@@ -261,7 +261,7 @@ static func load_test(g):
 			assert(bytes.size()<1200 and State.decode(bytes)[0].size()==6)
 	assert(g.constructs.size()>=12)
 	print("PASS load 600 ticks, six players, 24 weapons, 48 foes, 12 towers in ",Time.get_ticks_msec()-start," ms")
-	g.get_tree().quit()
+	g.end_check()
 
 # Drive actual button signals and physical hotkeys on the default loadout.
 static func tap(key):
@@ -329,3 +329,46 @@ static func playthrough(g):
 	assert(g.panel.visible)
 	OS.set_environment("KOD_RESTART_TEST","1")
 	g.panel.get_child(0).get_child(-1).pressed.emit()
+
+static func restore(g):
+	var slot = "user://test-%d.dat"%OS.get_process_id()
+	g.map_choice.select(2)
+	g.wave = 4
+	g.add_hero(1,3,8,2)
+	g.heroes[1].fund = 437
+	g.heroes[1].dna = 92
+	assert(g.Checkpoint.save_run(g.snapshot_run(),slot))
+	var saved = g.Checkpoint.read_run(slot)
+	assert(saved and saved.hero==g.heroes[1])
+	var f = FileAccess.open(slot,FileAccess.WRITE)
+	f.store_32(3)
+	f.close()
+	assert(g.Checkpoint.read_run(slot).is_empty())
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(slot))
+	g.heroes.clear()
+	g.resume_run(saved)
+	assert(g.wave==4 and g.phase=="prep" and g.map_choice.selected==2)
+	assert(g.heroes[1].fund==437 and g.heroes[1].dna==92 and g.heroes[1].gun==8)
+	var unique = {}
+	for stream in g.sound.bank.values():
+		var bytes = stream.data
+		assert(bytes.size()>2048 and stream.mix_rate==16000)
+		if stream.loop_mode:
+			assert(stream.loop_end==bytes.size()/2)
+		var peak = 0
+		for i in range(0,bytes.size(),2):
+			peak = maxi(peak,absi(bytes.decode_s16(i)))
+		assert(peak>1000 and peak<32767)
+		unique[hash(bytes)] = true
+	assert(unique.size()==g.sound.bank.size() and unique.size()==54)
+	for k in 9:
+		g.player.equip(g.arena,k,k%5)
+	for k in 8:
+		var mob = Node3D.new()
+		g.add_child(mob)
+		Models.populate(g.arena,mob,0,k)
+		Models.animate(mob,0,k,1.0,true)
+		assert(mob.get_child_count()==3)
+		mob.free()
+	print("PASS restore, 54 PCM streams, 9 weapons, 8 enemies")
+	g.end_check()
