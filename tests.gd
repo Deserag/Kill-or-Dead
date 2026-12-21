@@ -262,3 +262,70 @@ static func load_test(g):
 	assert(g.constructs.size()>=12)
 	print("PASS load 600 ticks, six players, 24 weapons, 48 foes, 12 towers in ",Time.get_ticks_msec()-start," ms")
 	g.get_tree().quit()
+
+# Drive actual button signals and physical hotkeys on the default loadout.
+static func tap(key):
+	var event = InputEventKey.new()
+	event.physical_keycode = key
+	event.keycode = key
+	event.pressed = true
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
+	event = event.duplicate()
+	event.pressed = false
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
+
+static func playthrough(g):
+	await g.get_tree().process_frame
+	var menu = g.hero.get_parent()
+	for node in menu.get_children():
+		if node is Button and node.text=="Одиночный забег":
+			node.pressed.emit()
+			break
+	assert(g.playing and g.phase=="prep")
+	await g.get_tree().process_frame
+	tap(KEY_ENTER)
+	await g.get_tree().physics_frame
+	await g.get_tree().physics_frame
+	assert(g.phase=="fight")
+	var h = g.personal()
+	tap(KEY_Q)
+	assert(g.constructs.size()==1)
+	var mouse = InputEventMouseButton.new()
+	mouse.button_index = MOUSE_BUTTON_LEFT
+	mouse.pressed = true
+	Input.parse_input_event(mouse)
+	Input.flush_buffered_events()
+	for frame in 2000:
+		if g.phase=="shop":
+			break
+		if g.foes:
+			var target = g.foes.values()[0].pos
+			var dir = (target-g.player.eye.global_position).normalized()
+			g.player.rotation.y = atan2(-dir.x,-dir.z)
+			g.player.eye.rotation.x = asin(dir.y)
+		await g.get_tree().physics_frame
+	assert(g.phase=="shop" and g.store_ui.visible and h.kills>=8)
+	mouse.pressed = false
+	Input.parse_input_event(mouse)
+	Input.flush_buffered_events()
+	await g.get_tree().process_frame
+	g.store_ui.update(h)
+	g.store_ui.content.get_child(0).get_child(0).pressed.emit()
+	assert(h.gear.size()==2)
+	g.store_ui.buttons[1].pressed.emit()
+	g.store_ui.update(h)
+	for child in g.store_ui.content.get_child(0).get_children():
+		if child.text.begins_with("Улучшить"):
+			child.pressed.emit()
+			break
+	assert(h.main=="FI-0112")
+	tap(KEY_ENTER)
+	await g.get_tree().physics_frame
+	await g.get_tree().physics_frame
+	assert(g.phase=="prep" and not g.store_ui.visible)
+	tap(KEY_ESCAPE)
+	assert(g.panel.visible)
+	OS.set_environment("KOD_RESTART_TEST","1")
+	g.panel.get_child(0).get_child(-1).pressed.emit()

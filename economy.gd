@@ -173,9 +173,11 @@ func roll(h,wave,free=false):
 			if (WAVES[rank(candidate)]<=wave or (i==1 and count_id(h,"CU-004"))) and room(h,candidate):
 				code = candidate
 				break
-			if i==0 and attempt>3:
-				code = key("BO-001")
-				break
+			if attempt>5:
+				var backup = pools[randi_range(0,2)].pick_random()
+				if room(h,backup):
+					code = backup
+					break
 		h.offers.append(code)
 	h.stamp += 1
 	return ""
@@ -235,6 +237,13 @@ func upgrade(h,i):
 	rebuild(h)
 	return "Улучшено • "+title(result)
 
+func resale(h,i):
+	var amount = floori(h.paid[i]*min(.5,.25+.05*count_id(h,"EC-006")))
+	var code = h.bag[i]
+	if count_id(h,"EC-011") and rank(code)>item(code).first and not h.flags.has("warranty"):
+		amount = min(floori(h.paid[i]*.5),amount+floori(cost(code)*.1))
+	return amount
+
 func sell(h,i):
 	if i<0 or i>=h.bag.size():
 		return "Нет предмета"
@@ -243,12 +252,11 @@ func sell(h,i):
 		return "Нельзя продать проклятие или последнее оружие"
 	if code.left(6) in ["TR-016","UN-001","UN-005"] and h.gear.size()>=h.slots+count_id(h,"UN-005"):
 		return "Сначала освободите слот"
-	var value = floori(h.paid[i]*min(.5,.25+.05*count_id(h,"EC-006")))
-	if count_id(h,"EC-011") and rank(code)>item(code).first and not h.flags.has("warranty"):
-		value = min(floori(h.paid[i]*.5),value+floori(cost(code)*.1))
-		h.flags.warranty = true
-	if count_id(h,"EC-009") and h.fund+value<0:
+	var value = resale(h,i)
+	if code.begins_with("EC-009") and h.fund+value<0:
 		return "Сначала погасите долг"
+	if count_id(h,"EC-011") and rank(code)>item(code).first:
+		h.flags.warranty = true
 	h.fund += value
 	erase(h,i)
 	rebuild(h)

@@ -166,6 +166,13 @@ func _ready():
 			hero.select(test_slot%5)
 			path_choice.select(test_slot%5)
 			start(2)
+		elif test=="playthrough":
+			if OS.get_environment("KOD_RESTART_TEST")=="1":
+				assert(not playing and not heroes and not foes)
+				print("PASS playthrough")
+				get_tree().quit()
+			else:
+				preload("res://tests.gd").playthrough.call_deferred(self)
 		elif test=="layout":
 			preload("res://tests.gd").layout.call_deferred(self,null)
 		elif test=="load":
@@ -926,7 +933,7 @@ func hurt(key,power,id):
 				apply_status(enemy,1,id)
 				break
 	for other in heroes.values():
-		var factor = 1+.5*special if h==other else .6
+		var factor = 1+.5*special if is_same(h,other) else .6
 		other.dna += max(1,roundi([3,1,5,3,5,5,50,100][e.kind]*factor*other.dna_rate))
 	drop_loot(e.pos,[10,6,16,12,15,16,65,100][e.kind])
 	if h.kind==4:

@@ -3,13 +3,11 @@ var game
 var eco
 var summary
 var notice
-var pages
 var content
 var page = 0
 var signature = ""
 var buttons = []
 var help
-var current_index = -1
 
 func setup(scene):
 	game = scene
@@ -129,7 +127,7 @@ func update(h):
 				if h.bag.count(code)>1 and eco.rank(code)<eco.item(code).last:
 					var new_code = code.left(6)+str(eco.rank(code)+1)
 					action(line,"Улучшить до %d"%eco.rank(new_code),"merge",i,eco.desc(new_code)).disabled = not can
-				action(line,"Продать","sell",i).disabled = not can
+				action(line,"Продать за %d"%eco.resale(h,i),"sell",i).disabled = not can
 		2:
 			help.text = "Каждая покупка добавляет 1 очко. Стоимость зависит только от вложенного генокода. Направления открываются за очки волн."
 			for i in 5:

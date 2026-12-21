@@ -84,7 +84,7 @@ func step(dt,speed,jump,axis_override=null):
 	gun.position = Vector3(0.24,-0.21,-0.49+recoil)
 	flash.visible = recoil>0.045 and not melee
 	gun.rotation.x = -recoil*12 if melee else 0
-	var axis = Vector2(int(Input.is_key_pressed(KEY_D))-int(Input.is_key_pressed(KEY_A)),int(Input.is_key_pressed(KEY_S))-int(Input.is_key_pressed(KEY_W))).normalized()
+	var axis = Vector2(int(Input.is_physical_key_pressed(KEY_D))-int(Input.is_physical_key_pressed(KEY_A)),int(Input.is_physical_key_pressed(KEY_S))-int(Input.is_physical_key_pressed(KEY_W))).normalized()
 	if axis_override != null:
 		axis = axis_override
 	var wish = basis*Vector3(axis.x,0,axis.y)
@@ -132,7 +132,7 @@ func step(dt,speed,jump,axis_override=null):
 	if dash_time<=0 and dash_count<dash_max:
 		dash_count += 1
 		dash_time = dash_recovery
-	if float_time>0 and Input.is_key_pressed(KEY_SPACE):
+	if float_time>0 and Input.is_physical_key_pressed(KEY_SPACE):
 		velocity.y = 0
 	float_time -= dt
 	if drag_time>0:
