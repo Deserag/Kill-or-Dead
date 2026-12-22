@@ -14,7 +14,11 @@ static func populate(a,b,category,k,marker=true):
 		var core = Forge.new()
 		var joints = []
 		match category:
-			0: beast(core,joints,k)
+			0:
+				if k>=8:
+					robot(core,joints,k)
+				else:
+					beast(core,joints,k)
 			1: hero(core,joints,k,marker)
 			2: device(core,k)
 			3:
@@ -22,7 +26,7 @@ static func populate(a,b,category,k,marker=true):
 				core.rod(Vector3.ZERO,Vector3(0,.27,0),.15,0,Color("67fff0"),4)
 		joints.push_front([core.bake(category==3),Vector3.ZERO])
 		a.meshes[key] = joints
-	if category==0 and k>=6:
+	if category==0 and k in [6,7,17]:
 		b.scale = Vector3.ONE*2.15
 	for group in a.meshes[key]:
 		var part = MeshInstance3D.new()
@@ -32,7 +36,7 @@ static func populate(a,b,category,k,marker=true):
 		b.add_child(part)
 
 static func animate(body,category,k,time,moving):
-	var flying = category==0 and k in [1,3,6]
+	var flying = category==0 and k in [1,3,6,9,14,16]
 	var cycle = time*(17 if flying else (6 if k in [2,7] else 11))
 	if category==0:
 		var core = body.get_child(0)
@@ -127,7 +131,7 @@ static func eye_color(k):
 
 static func beast(g,joints,k):
 	var c = Color(Kit.COLORS[k])
-	var winged = k in [1,3,6]
+	var winged = k in [1,3,6,9,14,16]
 	var heavy = k in [2,6,7]
 	g.shell(Vector3.ZERO,.53 if heavy else .375,.405 if heavy else .29,.49,c.darkened(.34))
 	g.shell(Vector3(0,0,.32),.34,.235,.23,DARK)
@@ -175,3 +179,30 @@ static func device(g,k):
 		else:
 			g.rod(Vector3(s*.17,0,0),Vector3(s*.32,.4,0),.091,0,c)
 	g.shell(Vector3(0,.032,-.22),.1,.052,.04,c)
+
+
+# Original low-poly mechanical silhouettes. Reuses the mesh cache.
+static func robot(g,joints,k):
+	var c = Color(["a8b8ba","57dcf2","826e63","fab64e","93a6c5","e36b39","b066ff","fb4055","55efb1","cfa34b"][k-8])
+	var flying = k in [9,14,16]
+	var heavy = k in [13,17]
+	var w = .65 if heavy else .38
+	g.shell(Vector3.ZERO,w,.36 if not flying else .21,.48,c.darkened(.38))
+	g.shell(Vector3(0,.15,-.32),w*.65,.18,.18,IRON)
+	g.rod(Vector3(-w*.5,.12,-.49),Vector3(w*.5,.12,-.49),.035,.035,c,4)
+	if k in [12,14,17]:
+		for side in [-1,1]:
+			g.rod(Vector3(side*w,.16,-.1),Vector3(side*w,.16,-.85),.13,.09,IRON,6)
+	if k==15:
+		g.shell(Vector3(0,.26,0),.26,.22,.26,c)
+	if k==16:
+		g.rod(Vector3(0,.25,0),Vector3(0,.55,0),.1,.04,c,6)
+	for side in [-1,1]:
+		var limb = Forge.new()
+		if flying:
+			limb.rod(Vector3.ZERO,Vector3(side*.55,0,0),.11,.16,IRON,6)
+			limb.shell(Vector3(side*.55,0,0),.25,.1,.25,c)
+		else:
+			limb.rod(Vector3.ZERO,Vector3(side*.27,-.32,0),.12,.09,IRON,5)
+			limb.rod(Vector3(side*.27,-.32,0),Vector3(side*.35,-.73,.12),.10,.055,c,5)
+		joints.append([limb.bake(),Vector3(side*w*.7,0,0)])

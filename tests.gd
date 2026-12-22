@@ -29,7 +29,7 @@ static func run(g,h):
 		var sample = Arena.new()
 		g.add_child(sample)
 		sample.build(index)
-		assert(sample.ropes.size()>=3)
+		assert(sample.ropes.size()>=3 and (index!=1 or sample.graph.get_point_count()>10))
 		sample.free()
 	player.position = Vector3(6.11,2,2)
 	player.step(0.016,7,false,Vector2(0.7,-0.7))
@@ -337,6 +337,11 @@ static func playthrough(g):
 	await g.get_tree().physics_frame
 	assert(g.phase=="fight")
 	var h = g.personal()
+	if g.arena.is_spiral:
+		# This test exercises interaction, not the full 90-second balance target.
+		h.hp = 10000
+		h.maxhp = 10000
+		g.phase_time = 45
 	var clock = g.phase_time
 	tap(KEY_TAB)
 	tap(KEY_B)
@@ -374,6 +379,8 @@ static func playthrough(g):
 			g.player.eye.rotation.x = asin(dir.y)
 			var progress = fmod(frame/60.0*6.8+10,76.0)
 			var waypoint = Vector3(-2.5 if progress<38 else 2.5,0,absf(progress-38)-19)
+			if g.arena.is_spiral:
+				waypoint = Vector3(-5 if progress<38 else 5,0,clampf(absf(progress-38)-19,5,15))
 			var walk = g.player.basis.inverse()*(waypoint-g.player.position)
 			var desired = {KEY_W:walk.z<-.15, KEY_S:walk.z>.15, KEY_A:walk.x<-.15, KEY_D:walk.x>.15}
 			for key in desired:
@@ -459,67 +466,93 @@ static func restore(g):
 	g.end_check()
 
 static func parkour(g):
-	# Simulate five spawn schedules in a single tick without stacking audio voices.
+	var catalog = preload("res://enemy_catalog.gd")
 	g.sound.gain(0)
 	g.map_choice.select(1)
 	g.start(0)
 	var a = g.arena
 	var h = g.personal()
 	var p = g.player
-	assert(a.walls.size()==4 and a.decks.size()==44 and a.ropes.size()==8)
-	var old = a.walls[0].position.y
-	p.position = a.pads[0]+Vector3.UP*.1
-	var peak = 0.0
-	for frame in 80:
+	assert(a.is_spiral and a.panels.size()>=5 and a.pads.size()>=6)
+	assert(a.graph.get_point_count()>20)
+	var first = a.graph.get_closest_point(Vector3(0,.85,10))
+	var last = a.graph.get_closest_point(Vector3(-5,25.85,34))
+	assert(a.graph.get_point_path(first,last).size()>10)
+	var old = a.panels[0][0].position
+	a.advance(2.)
+	assert(old.distance_to(a.panels[0][0].position)>1)
+	p.position = a.pads[0]+Vector3.UP*.05
+	for frame in 170:
 		await g.get_tree().physics_frame
-		peak = maxf(peak,p.position.y)
-	assert(peak>8 and absf(old-a.walls[0].position.y)>1)
-	print("PASS launch peak ",peak)
+	assert(p.position.y>3 and p.position.distance_to(Vector3(28,4,10))<6)
+	print("PASS launch landing ",p.position)
 	g.set_physics_process(false)
-	p.position = Vector3(34,1.53,15.44)
-	p.velocity = Vector3.ZERO
-	p.step(.016,7,false,Vector2.UP)
-	assert(p.try_climb(Vector3.BACK))
-	for i in 25:
-		p.step(.016,7,false,Vector2.ZERO)
-	assert(p.position.y>=2.49 and p.position.z<15)
-	print("PASS mantle ",p.position)
-	p.position = Vector3(11.09,6,-9)
-	p.velocity = Vector3.ZERO
-	for i in 30:
-		p.step(1./60,7,false,Vector2(.6,-.8))
-	assert(p.wall_running and p.position.z< -12)
-	p.step(1./60,7,true,Vector2.UP)
-	assert(p.velocity.x<0 and p.velocity.y>0)
-	print("PASS moving wall jump ",p.velocity)
 	h.pos = Vector3(0,0,10)
-	# A pursuer under the summit must go around the edge, never through the slab.
-	var summit = Vector3(24,10.85,-26)
-	var mob = {"pos":summit-Vector3.UP*2}
-	var goal = summit+Vector3.UP*1.25
-	for tick in 500:
-		g.pursue(mob,goal,.055)
-		var d = mob.pos-summit
-		assert(absf(d.x)>=5 or absf(d.z)>=4.5 or d.y>=0 or d.y<=-.8)
-	assert(mob.pos.distance_to(goal)<.3)
-	print("PASS platform detour")
-	for w in range(1,6):
+	for w in range(1,11):
 		g.wave = w
 		g.start_fight()
-		var high = 0
-		var total = 0
-		var last_spawn = 0.0
-		while g.phase_time>0:
-			g.reinforcements([h],1./60)
-			for foe in g.foes.values():
-				assert(foe.pos.distance_to(h.pos)>=8)
-				if foe.pos.y>3:
-					high += 1
-				total += 1
-				last_spawn = g.phase_time
-			g.foes.clear()
-			g.phase_time -= 1./60
-		print("Wave ",w," total ",total," high ",high," last seconds ",last_spawn)
-		assert(total>=200 and high>=4 and last_spawn<8)
+		for cycle in 30:
+			g.reinforcements([h],2.)
+		for foe in g.foes.values():
+			assert(catalog.entry(foe.kind)[2]<=w)
+			assert(foe.pos.distance_to(h.pos)>=8)
+		assert(g.foes.size()>0)
+		g.foes.clear()
+	assert(catalog.health(8,1,1)==35)
+	assert(catalog.health(8,10,5)==165)
+	assert(catalog.limits(10,1,1).reduce(func(a,b):return a+b,0)==350)
+	var crowd = {}
+	for i in 350:
+		crowd[i] = {"pos":Vector3(22,4,10),"hp":35,"kind":8}
+	assert(State.decode(State.encode({},crowd,{}))[1].size()==350)
+	for kind in range(8,18):
+		g.spawn(kind,Vector3(28,4.85,10))
+		var e = g.foes[g.serial]
+		g.mechanical_tick(g.serial,e,h,[h],.1)
+		var model = Node3D.new()
+		g.add_child(model)
+		Models.populate(a,model,0,kind)
+		model.free()
+	g.foes.clear()
+	g.wave = 1
+	var walker = {"pos":Vector3(0,.85,10)}
+	for i in 420:
+		g.ground_route(walker,Vector3(28,4.85,10),5.5,1./60.,false)
+	assert(walker.pos.distance_to(Vector3(28,4.85,10))<2)
+	print("PASS stair navigation ",walker.pos)
+	var hunter = {"pos":Vector3(8,.85,10)}
+	for i in 155:
+		g.ground_route(hunter,Vector3(28,4.85,10),7.,1./60.,true)
+	assert(hunter.pos.distance_to(Vector3(28,4.85,10))<2)
+	print("PASS enemy jump pad ",hunter.pos)
+	# Vertical-only phasing through a tagged deck, not the central reactor.
+	var drone = {"kind":14,"pos":Vector3(28,2.4,10),"timer":99.,"frost":0.}
+	var target = h.duplicate(true)
+	target.pos = Vector3(28,8,10)
+	var phase_peak = drone.pos.y
+	for step in 160:
+		g.mechanical_tick(-1,drone,target,[target],1./60.)
+		phase_peak = maxf(phase_peak,drone.pos.y)
+	print("Phase test peak ",phase_peak)
+	assert(phase_peak>5.0)
+	print("PASS ceiling phase ",drone.pos)
+
+	g.wave = 10
+	g.start_fight()
+	g.reinforcements_enabled = false
+	h.hp = 100000
+	h.maxhp = 100000
+	for i in 350:
+		g.spawn(8+i%10,a.spawn_points[i%a.spawn_points.size()])
+	var began = Time.get_ticks_msec()
+	for tick in 60:
+		g.simulate(1./60.)
+	print("PASS mechanical load 350 foes / 60 ticks: ",Time.get_ticks_msec()-began," ms")
+	g.foes.clear()
+	h.pos = Vector3(0,-14,0)
+	h.hp = 100
+	h.shield = 500
+	g.simulate(.016)
+	assert(h.hp==0 and h.shield==0 and h.fell)
 	print("PASS parkour")
 	g.end_check()

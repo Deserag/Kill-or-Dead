@@ -45,7 +45,7 @@ func drive(g,h,dt):
 	g.phase_time = 60
 	angle += dt*.6
 	var radial = Vector3(sin(angle),0,cos(angle))
-	g.player.position = radial*9+Vector3.UP*(2+3*(1-cos(angle*2)))
+	g.player.position = Vector3(0,.1,10)+radial*5
 	h.pos = g.player.position
 	g.player.look_at(Vector3(0,h.pos.y,0))
 	g.player.eye.rotation.x = -.21
@@ -58,9 +58,8 @@ func drive(g,h,dt):
 	g.player.step(dt,0,false,Vector2.ZERO)
 	g.player.velocity = Vector3.ZERO
 	while g.foes.size()<LOADS[stage]:
-		var a = sequence*2.39996
-		var point = Vector3(sin(a),0,cos(a))*(6+sequence%13)+Vector3.UP*(1+sequence%7)
-		g.spawn([0,1,2,3,5][sequence%5],point)
+		var point = g.arena.spawn_points[sequence%g.arena.spawn_points.size()]
+		g.spawn([8,9,10,11,12][sequence%5],point)
 		sequence += 1
 
 func measure(g):
