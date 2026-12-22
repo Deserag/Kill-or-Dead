@@ -34,6 +34,7 @@ var arena_ref
 var wall_running = false
 var wall_roll = 0.0
 var lift_time = 0.0
+var launch_velocity = Vector3.ZERO
 var kick = 0.0
 var kick_speed = 0.0
 var side_kick = 0.0
@@ -248,8 +249,9 @@ func step(dt,speed,jump,axis_override=null):
 	if is_on_floor():
 		ceiling_time = 0
 	if not rope and is_on_floor() and arena_ref.lift_at(position):
-		velocity.y = 19.8
-		lift_time = 1.9
+		launch_velocity = arena_ref.launch_at(position)
+		velocity = launch_velocity
+		lift_time = 2.4
 		wall_time = 0
 		status = "Прыжковая площадка"
 	elif is_on_floor() or rope:
@@ -289,9 +291,12 @@ func step(dt,speed,jump,axis_override=null):
 		velocity = (drag_goal-position).limit_length(1)*23
 		if position.distance_to(drag_goal)<1 or jump:
 			drag_time = 0
+	if lift_time>0 and not is_on_floor():
+		velocity.x = launch_velocity.x
+		velocity.z = launch_velocity.z
 	velocity += push_off
 	push_off = push_off.move_toward(Vector3.ZERO,dt*36)
 	move_and_slide()
-	if position.y < -6:
+	if not arena_ref.is_spiral and position.y < -6:
 		position = Vector3(0,1,10)
 		velocity = Vector3.ZERO

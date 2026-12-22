@@ -31,7 +31,7 @@ static func read_run(path=PATH):
 	var data = bytes_to_var(bytes)
 	if not data is Dictionary or not data.has_all(["map","wave","hero","devices","counter"]):
 		return {}
-	if data.map not in range(3) or data.wave not in range(1,6) or not data.hero is Dictionary:
+	if data.map not in range(3) or data.wave not in range(1,11 if data.map==1 else 6) or not data.hero is Dictionary:
 		return {}
 	if not data.hero.has_all(["kind","gun","pos","bag","triggers","main","hp","flags","timers"]):
 		return {}

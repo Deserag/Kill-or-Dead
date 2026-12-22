@@ -23,7 +23,7 @@ static func encode(team,swarm,devices):
 			buf.put_u8(list.size())
 			for item in list:
 				buf.put_u8(item)
-	buf.put_u8(swarm.size())
+	buf.put_u16(swarm.size())
 	for key in swarm:
 		write_body(buf,key,swarm[key])
 		buf.put_u16(ceili(swarm[key].hp))
@@ -37,7 +37,7 @@ static func decode(bytes):
 	buf.data_array = bytes
 	var groups = [{},{},{}]
 	for category in 3:
-		for i in buf.get_u8():
+		for i in (buf.get_u16() if category==1 else buf.get_u8()):
 			var key = buf.get_u32()
 			var unit = {"kind":buf.get_u8()}
 			unit.pos = Vector3(buf.get_16(),buf.get_16(),buf.get_16())/100

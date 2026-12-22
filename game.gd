@@ -1,5 +1,6 @@
 extends Node3D
 
+const Enemy = preload("res://enemy_catalog.gd")
 const Arena = preload("res://arena.gd")
 const Runner = preload("res://runner.gd")
 const PORT = 27840
@@ -86,9 +87,17 @@ var avatars = {}
 var foes = {}
 var visuals = {}
 var boss_pending = false
+var mini_spawned = 0
+var swarm_frame = 0
+var incoming_frame = -1
+var incoming_swarm = {}
+var incoming_parts = 0
+var pickup_frame = -1
+var pickup_parts = 0
+var incoming_pickups = {}
 var wave = 0
 const DURATIONS = [45,50,55,60,60]
-const DIFFICULTIES = ["Разминка","Натиск","Осада"]
+const DIFFICULTIES = ["I · Разминка","II · Натиск","III","IV","V","VI"]
 const HP_SCALE = [0.85,1.15,1.50]
 const CROWD_SCALE = [0.70,1.0,1.25]
 var difficulty_choice
@@ -186,6 +195,8 @@ func _ready():
 	label(box,"Сложность",15)
 	difficulty_choice = options(box,DIFFICULTIES)
 	difficulty_choice.select(1)
+	for index in range(2,6):
+		difficulty_choice.set_item_disabled(index,index>int(prefs.get_value("options","unlocked",1)))
 	label(box,"Гладиатор",15)
 	hero = options(box,Kit.HEROES)
 	hero.item_selected.connect(preview.select)
@@ -410,7 +421,7 @@ func add_hero(id,kind,gun,path):
 @rpc("any_peer","reliable")
 func register(kind:int,gun:int,path:int):
 	var id = multiplayer.get_remote_sender_id()
-	if (ended or phase not in ["lobby","prep"]) and multiplayer.is_server():
+	if (ended or phase not in ["lobby","prep","shop"]) and multiplayer.is_server():
 		multiplayer.multiplayer_peer.disconnect_peer(id)
 		return
 	if not multiplayer.is_server() or heroes.has(id) or heroes.size()>=6:
@@ -429,11 +440,13 @@ func register(kind:int,gun:int,path:int):
 
 @rpc("authority","reliable")
 func begin(index,spawn_point,level=1):
-	difficulty = clampi(level,0,2)
+	difficulty = clampi(level,0,5) if index==1 else clampi(level,0,2)
 	preview.queue_free()
 	arena = Arena.new()
 	add_child(arena)
 	arena.build(index)
+	if arena.is_spiral and spawn_point.y<0:
+		spawn_point = Vector3(0,1,10)
 	player = Runner.new()
 	add_child(player)
 	player.setup(arena,weapon.selected,hero.selected)
@@ -661,6 +674,15 @@ func resume_run(saved):
 
 func start_prep():
 	wave += 1
+	for id in heroes:
+		var h = heroes[id]
+		if h.get("fell",false):
+			h.fell = false
+			h.pos = Vector3(0,1,10)
+			if id==1:
+				warp()
+			else:
+				warp.rpc_id(id)
 	phase_time = 30 if wave in [1,3,5] else 20
 	for h in heroes.values():
 		h.ready = false
@@ -697,12 +719,16 @@ func start_fight():
 	for h in heroes.values():
 		h.ready = false
 		h.fire = false
-	phase_time = DURATIONS[wave-1]
+	phase_time = (Enemy.DURATIONS if arena.is_spiral else DURATIONS)[wave-1]
 	reinforcements_enabled = true
 	spawn_index = 0
-	boss_pending = wave in [3,5]
+	boss_pending = not arena.is_spiral and wave in [3,5]
+	mini_spawned = 0
 	spawn_timer = 0
 	change_phase("fight")
+
+func wave_count():
+	return 10 if arena.is_spiral else 5
 
 func end_wave():
 	var left = 0
@@ -713,7 +739,7 @@ func end_wave():
 	for h in heroes.values():
 		h.message = "Вклад %d   /   Убийства %d   /   Урон %d   /   Доля остатка +%d   /   Любовь %d"%[h.score,h.kills,h.damage,h.award,h.love]
 		h.fire = false
-		if wave==5:
+		if wave==wave_count():
 			continue
 		h.flags.clear()
 		h.fund += min(20,max(0,floori(h.fund*.05)))*n(h,"EC-010")
@@ -724,7 +750,7 @@ func end_wave():
 		h.ready = false
 		eco.rebuild(h)
 		eco.roll(h,wave+1,true)
-	if wave==5:
+	if wave==wave_count():
 		for id in heroes:
 			send_profile(id)
 		finish(true)
@@ -732,6 +758,15 @@ func end_wave():
 		change_phase("shop")
 
 func update_phase(dt):
+	if arena.is_spiral and phase!="fight":
+		for id in heroes:
+			var h = heroes[id]
+			if h.pos.y<Arena.KILL_Y and h.hp>0:
+				h.pos = Vector3(0,1,10)
+				if id==1:
+					warp()
+				else:
+					warp.rpc_id(id)
 	if phase=="fight":
 		phase_time = maxf(0,phase_time-dt)
 		simulate(dt)
@@ -948,7 +983,7 @@ func fire_weapon(id,h,t,aim,main_slot):
 		var dist = offset.length()
 		if dist>reach or (dist>.8 and offset.dot(aim)<=0):
 			continue
-		if offset.cross(aim).length()>(1.65 if e.kind>=6 else .68)+dist*spread:
+		if offset.cross(aim).length()>(1.65 if is_boss(e.kind) else .68)+dist*spread:
 			continue
 		if phase_shot or visible_from(origin,e.pos):
 			targets.append([dist,key])
@@ -1020,7 +1055,7 @@ func fire_weapon(id,h,t,aim,main_slot):
 		"TE-008": limit += 4
 		"BI-010":
 			var enemy = foes[targets[0][1]]
-			if enemy.kind<6 and enemy.hp<Kit.HEALTH[enemy.kind]*.1:
+			if not is_boss(enemy.kind) and enemy.hp<enemy.max_hp*.1:
 				power += enemy.hp
 	if tag=="TE-010":
 		for d in constructs.values():
@@ -1156,27 +1191,41 @@ func visible_from(origin,target):
 	return get_world_3d().direct_space_state.intersect_ray(ray).is_empty()
 
 func spawn(kind,pos):
-	broadcast_sound("call%d"%kind,pos,0,-6 if kind>=6 else -14,950)
+	broadcast_sound("call%d"%(kind%8),pos,0,-6 if kind>=6 else -14,950)
 	serial += 1
 	var wave_scale = 1+.12*maxi(0,wave-1)
 	var party_scale = 1+(heroes.size()-1)*(.65 if kind>=6 else .12)
-	var hp = ceili(Kit.HEALTH[kind]*HP_SCALE[difficulty]*wave_scale*party_scale)
+	var hp = Enemy.health(kind,wave,difficulty) if kind>=Enemy.FIRST else ceili(Kit.HEALTH[kind]*HP_SCALE[mini(difficulty,2)]*wave_scale*party_scale)
 	foes[serial] = {"kind":kind,"pos":pos,"hp":hp,"max_hp":hp,"timer":3.0,"stun":0.0,"acid":0.0,"frost":0.0,"weak":0.0,"poison":0.0,"burn":0.0,"bleed":0.0,"source":0,"dot":0.0,"mark":0.0}
+
+func is_boss(kind):
+	return kind in [6,7,17]
+
+func is_ranged(kind):
+	return kind in [5,9,12,14,17]
+
+func enemy_damage(kind):
+	return Enemy.damage(kind,wave,difficulty) if kind>=Enemy.FIRST else Kit.HIT[kind]*[.48,.65,1.0][mini(difficulty,2)]
 
 func hurt(key,power,id):
 	if not foes.has(key) or not heroes.has(id):
 		return
 	var e = foes[key]
 	var h = heroes[id]
-	var damage = power*(1+(.35 if e.kind>=6 else -.15)*n(h,"TR-043"))
+	var damage = power*(1+(.35 if is_boss(e.kind) else -.15)*n(h,"TR-043"))
 	if e.acid>0:
 		damage *= 1.18
 	if e.kind==2 and h.main.left(6) not in ["ME-008","MA-007","TE-006","TE-001"]:
 		damage *= .75+.1*n(h,"TR-049")
 	if e.mark>0:
 		damage *= 1.08
-	if e.kind>=6 and n(h,"UN-025"):
+	if is_boss(e.kind) and n(h,"UN-025"):
 		e.mark = 2.0
+	if e.kind>=Enemy.FIRST:
+		for ally in foes.values():
+			if ally.kind==16 and ally!=e and ally.pos.distance_squared_to(e.pos)<64:
+				damage *= .7
+				break
 	var actual = min(e.hp,max(1,roundi(damage)))
 	h.score += actual
 	h.damage += actual
@@ -1185,17 +1234,17 @@ func hurt(key,power,id):
 	e.hp -= actual
 	if e.hp>0:
 		return
-	broadcast_sound("fall%d"%e.kind,e.pos,0,-11,230)
+	broadcast_sound("fall%d"%(e.kind%8),e.pos,0,-11,230)
 	foes.erase(key)
 	var special = int(h.movement>0)+int(h.hp<=h.maxhp*.1)
 	h.kills += 1
-	if e.kind==5:
+	if e.kind in [5,13,14]:
 		h.fund += 2*n(h,"EC-015")
 		h.flags.elites = h.flags.get("elites",0)+1
 		if h.flags.elites<=5:
 			h.fund += 3*n(h,"EC-016")
 	h.score += 10+special*5
-	love(h,(20 if e.kind>=6 else 2)+special*4)
+	love(h,(20 if is_boss(e.kind) else 2)+special*4)
 	if h.kills%8==0 and n(h,"DF-011"):
 		h.shield = min(h.maxshield+36,h.shield+12)
 	if n(h,"UN-028") and h.kills==10 and h.clock<=5:
@@ -1211,8 +1260,8 @@ func hurt(key,power,id):
 				break
 	for other in heroes.values():
 		var factor = 1+.5*special if is_same(h,other) else .6
-		other.dna += max(1,roundi([3,1,5,3,5,5,50,100][e.kind]*factor*other.dna_rate))
-	drop_loot(e.pos,[10,6,16,12,15,16,65,100][e.kind])
+		other.dna += max(1,roundi(([3,1,5,3,5,5,50,100][e.kind] if e.kind<8 else [2,2,4,4,3,8,7,4,5,35][e.kind-8])*factor*other.dna_rate))
+	drop_loot(e.pos,([10,6,16,12,15,16,65,100][e.kind] if e.kind<8 else [7,8,14,12,10,22,18,10,12,70][e.kind-8]))
 	if h.kind==4:
 		heal(h,4)
 	if 4 in h.skills or (n(h,"UN-012") and randf()<.1):
@@ -1314,7 +1363,7 @@ func update_devices(dt):
 		for enemy in foes:
 			var dist = foes[enemy].pos.distance_to(d.pos)
 			if dist<=reach and visible_from(d.pos,foes[enemy].pos):
-				if tag=="ST-004" and foes[enemy].kind>=5 or h.flags.get("mark",-1)==enemy:
+				if tag=="ST-004" and (foes[enemy].kind in [5,6,7] or is_ranged(foes[enemy].kind)) or h.flags.get("mark",-1)==enemy:
 					dist -= 100
 				targets.append([dist,enemy])
 		if not targets:
@@ -1369,6 +1418,8 @@ func maintain(h,id,dt):
 		h.shield = min(h.shield,h.maxshield)
 		h.timers.erase("barrier")
 	if h.hp<=0:
+		if h.get("fell",false):
+			return
 		for friend in heroes.values():
 			if friend.hp>0 and friend.pos.distance_to(h.pos)<3:
 				h.rescue += dt*(1+.15*n(friend,"BO-035")+.6*n(friend,"TR-050"))
@@ -1401,11 +1452,11 @@ func maintain(h,id,dt):
 		h.regen -= int(h.regen)
 	weapons_tick(h,id,dt)
 
-func strike(h,kind):
+func strike(h,kind,override_damage=-1.0):
 	if h.hit>0 or h.hp<=0:
 		return
-	var ranged = int(kind==5)
-	h.hit = [1.5,1.2,.8][difficulty]
+	var ranged = int(is_ranged(kind))
+	h.hit = [1.5,1.2,.8][mini(difficulty,2)]
 	var tag = "DF-002" if ranged else "DF-001"
 	if n(h,tag):
 		var tier = 0
@@ -1416,17 +1467,17 @@ func strike(h,kind):
 		if active.size()<[1,1,1,1,2,2,3,3][tier]:
 			active.append(h.clock+[25,20,15,12,10,8,6,5][tier])
 			h.bars[ranged] = active
-			h.score += Kit.HIT[kind]
+			h.score += enemy_damage(kind)
 			return
 	var dodge = clamp(.003*h.stats[1]+.08*n(h,"DF-016")*int(h.movement>0),0,.8)
 	if randf()<dodge or (ranged and n(h,"DF-009") and cooldown(h,"magnet",15)):
 		return
 	var armor = h.armor+6*n(h,"DF-015")*int(h.triggers[0].loading>0)
-	var amount = Kit.HIT[kind]*[.48,.65,1.0][difficulty]*(.8 if 3 in h.skills else 1.0)*clamp(1-armor*.025,.15,2)
+	var amount = (enemy_damage(kind) if override_damage<0 else override_damage)*(.8 if 3 in h.skills else 1.0)*clamp(1-armor*.025,.15,2)
 	amount *= 1+.1*n(h,"TR-042")+.25*n(h,"CU-004")-.2*ranged*n(h,"TR-040")+.4*n(h,"CU-015")*int(h.love<0)
-	if kind>=6 and n(h,"DF-025") and cooldown(h,"boss",25):
+	if is_boss(kind) and n(h,"DF-025") and cooldown(h,"boss",25):
 		amount *= .4
-	if kind==5:
+	if is_ranged(kind):
 		amount *= 1-.4*n(h,"DF-022")
 	if kind==4:
 		amount *= 1-.35*n(h,"DF-017")
@@ -1459,7 +1510,7 @@ func impact(h,id,kind,attacker):
 		return
 	if h.hit>0 or h.hp<=0:
 		return
-	if kind==5 and (h.flags.get("dampen",0)>h.clock or h.flags.get("pulse",0)>h.clock):
+	if is_ranged(kind) and (h.flags.get("dampen",0)>h.clock or h.flags.get("pulse",0)>h.clock):
 		h.hit = .6
 		return
 	var prior = h.hp
@@ -1478,7 +1529,7 @@ func impact(h,id,kind,attacker):
 		h.armor += 6
 	if h.timers.get("land",0)>0:
 		h.armor += 8
-	strike(h,kind)
+	strike(h,kind,enemy.get("attack_damage",-1.0))
 	if h.hp<prior:
 		broadcast_sound("pain%d"%h.kind,h.pos,id,-7,360)
 	h.armor = armor
@@ -1488,8 +1539,8 @@ func impact(h,id,kind,attacker):
 	var blocked = max(0,shield-h.shield)
 	if not lost and not blocked:
 		h.flags.counter = true
-		if ("DF-0027" if kind==5 else "DF-0017") in h.bag:
-			hurt(attacker,Kit.HIT[kind]*.5,id)
+		if ("DF-0027" if is_ranged(kind) else "DF-0017") in h.bag:
+			hurt(attacker,enemy_damage(kind)*.5,id)
 		return
 	if lost>=20 and n(h,"DF-006") and cooldown(h,"smoke",30):
 		h.timers.hidden = 4.0
@@ -1497,7 +1548,7 @@ func impact(h,id,kind,attacker):
 		h.timers.hidden = 3.0
 	if n(h,"DF-007") and cooldown(h,"shock",8):
 		enemy.stun = 1.0
-	if n(h,"DF-008") and kind!=5 and lost>0:
+	if n(h,"DF-008") and not is_ranged(kind) and lost>0:
 		hurt(attacker,.2*lost,id)
 	if n(h,"UN-011") and blocked:
 		hurt(attacker,.25*blocked,id)
@@ -1575,7 +1626,22 @@ func bridge(pos:Vector3,yaw:float):
 	body.rotation.y = yaw
 	get_tree().create_timer(12).timeout.connect(body.queue_free)
 
-func spawn_site(alive):
+func spawn_site(alive,kind=-1):
+	if arena.is_spiral:
+		for attempt in 30:
+			var index = (spawn_index*7+attempt*13)%arena.spawn_points.size()
+			var p = arena.spawn_points[index]
+			if kind>=Enemy.FIRST and Enemy.entry(kind)[8] in ["stairs","pad"] and arena.graph.get_point_connections(arena.spawn_nodes[index]).is_empty():
+				continue
+			if alive.any(func(h):return h.pos.distance_squared_to(p)<64):
+				continue
+			if foes.values().any(func(e):return e.pos.distance_squared_to(p)<.7):
+				continue
+			var query = PhysicsRayQueryParameters3D.create(p,p+Vector3.UP*.6,1,[player.get_rid()])
+			query.hit_from_inside = true
+			if get_world_3d().direct_space_state.intersect_ray(query).is_empty():
+				return p
+		return null
 	var focus = alive[spawn_index%alive.size()].pos
 	var high = arena.decks and spawn_index%3==2
 	var candidates = []
@@ -1605,6 +1671,9 @@ func spawn_site(alive):
 	return null
 
 func reinforcements(alive,dt):
+	if arena.is_spiral:
+		spiral_spawn(alive,dt)
+		return
 	if not reinforcements_enabled or phase_time<=0:
 		return
 	spawn_timer -= dt
@@ -1688,6 +1757,11 @@ func simulate(dt):
 		var travel = (h.pos-h.get("last_position",h.pos))/maxf(dt,.001)
 		h.travel = h.get("travel",Vector3.ZERO).lerp(travel.limit_length(10),minf(1,dt*8))
 		h.last_position = h.pos
+		if arena.is_spiral and h.pos.y<Arena.KILL_Y:
+			h.hp = 0
+			h.shield = 0
+			h.fell = true
+			h.fire = false
 		maintain(h,id,dt)
 		if h.hp>0:
 			alive.append(h)
@@ -1717,6 +1791,9 @@ func simulate(dt):
 		for h in alive:
 			if target_score(h,enemy.pos)<target_score(victim,enemy.pos):
 				victim = h
+		if enemy.kind>=Enemy.FIRST:
+			mechanical_tick(key,enemy,victim,alive,dt)
+			continue
 		var goal = victim.pos+Vector3.UP*1.25
 		if enemy.kind in [0,1,3] and enemy.pos.distance_squared_to(goal)>16:
 			var lead = victim.get("travel",Vector3.ZERO)*(.24+.09*(key%4))
@@ -1771,13 +1848,15 @@ func simulate(dt):
 			finish(false)
 			return
 		for enemy in foes.values():
-			if enemy.kind>=6:
+			if enemy.kind in [6,7]:
 				return
 		foes.clear()
 		reinforcements_enabled = false
 		end_wave()
 
 func finish(won):
+	if won and arena.is_spiral and difficulty>=1:
+		preference("unlocked",maxi(int(prefs.get_value("options","unlocked",1)),mini(5,difficulty+1)))
 	if won and regular_game and not network and FileAccess.file_exists(Checkpoint.PATH):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(Checkpoint.PATH))
 	if network:
@@ -1809,7 +1888,7 @@ func result_screen(won):
 @rpc("any_peer","call_remote","unreliable_ordered",1)
 func control(pos:Vector3,aim:Vector3,fire:bool,movement:int):
 	var id = multiplayer.get_remote_sender_id()
-	if multiplayer.is_server() and heroes.has(id) and pos.is_finite() and maxf(absf(pos.x),absf(pos.z))<arena.extent+3 and pos.y>=-7 and pos.y<80 and aim.is_finite() and heroes[id].hp>0:
+	if multiplayer.is_server() and heroes.has(id) and pos.is_finite() and maxf(absf(pos.x),absf(pos.z))<arena.extent+3 and pos.y<100 and aim.is_finite() and heroes[id].hp>0:
 		var h = heroes[id]
 		h.pos = pos
 		h.aim = aim.normalized()
@@ -1821,9 +1900,19 @@ func control(pos:Vector3,aim:Vector3,fire:bool,movement:int):
 func snapshot(bytes:PackedByteArray,clock:float,arena_time:float):
 	var frame = State.decode(bytes)
 	heroes = frame[0]
-	foes = frame[1]
 	phase_time = clock
 	arena.elapsed = arena_time
+
+@rpc("authority","call_remote","unreliable_ordered",3)
+func swarm_packet(bytes:PackedByteArray,frame:int,parts:int):
+	if frame!=incoming_frame:
+		incoming_frame = frame
+		incoming_swarm = {}
+		incoming_parts = 0
+	incoming_swarm.merge(State.decode(bytes)[1],true)
+	incoming_parts += 1
+	if incoming_parts==parts:
+		foes = incoming_swarm
 
 @rpc("authority","call_remote","unreliable_ordered",4)
 func objects(bytes:PackedByteArray):
@@ -1831,16 +1920,37 @@ func objects(bytes:PackedByteArray):
 	constructs = frame[2]
 
 @rpc("authority","call_remote","unreliable_ordered",5)
-func pickups(bytes:PackedByteArray):
-	drops = State.decode(bytes)[1]
+func pickups(bytes:PackedByteArray,frame:int,parts:int):
+	if frame!=pickup_frame:
+		pickup_frame = frame
+		pickup_parts = 0
+		incoming_pickups = {}
+	incoming_pickups.merge(State.decode(bytes)[1],true)
+	pickup_parts += 1
+	if pickup_parts==parts:
+		drops = incoming_pickups
 
 func send_state():
-	snapshot.rpc(State.encode(heroes,foes,{}),phase_time,arena.elapsed)
+	snapshot.rpc(State.encode(heroes,{},{}),phase_time,arena.elapsed)
+	swarm_frame += 1
+	var keys = foes.keys()
+	var parts = maxi(1,ceili(keys.size()/65.0))
+	for part in parts:
+		var chunk = {}
+		for key in keys.slice(part*65,(part+1)*65):
+			chunk[key] = foes[key]
+		swarm_packet.rpc(State.encode({},chunk,{}),swarm_frame,parts)
 	var coins = {}
 	for k in drops:
 		coins[k] = {"kind":0,"pos":drops[k].pos,"hp":drops[k].amount}
 	objects.rpc(State.encode({},{},constructs))
-	pickups.rpc(State.encode({},coins,{}))
+	var drop_keys = coins.keys()
+	var drop_parts = maxi(1,ceili(drop_keys.size()/65.0))
+	for part in drop_parts:
+		var chunk = {}
+		for key in drop_keys.slice(part*65,(part+1)*65):
+			chunk[key] = coins[key]
+		pickups.rpc(State.encode({},chunk,{}),swarm_frame,drop_parts)
 
 func personal():
 	return heroes.get(1) if multiplayer.is_server() else my_data
@@ -1876,7 +1986,8 @@ func input_frame(h,id,dt):
 	if multiplayer.is_server():
 		h.aim = aim
 		h.fire = held
-		h.pos = player.position
+		if h.hp>0:
+			h.pos = player.position
 		h.movement = movement
 	elif tick<=0:
 		control.rpc_id(1,player.position,aim,held,movement)
@@ -1907,7 +2018,7 @@ func draw_hud(h):
 		ammo_label.text += "   %.1f с"%gun.loading
 	elif gun.mag:
 		ammo_label.text += "   %d / %d"%[gun.ammo,gun.mag]
-	timer_label.text = "Волна %d / 5     %02d:%02d"%[wave,ceili(phase_time)/60,ceili(phase_time)%60]
+	timer_label.text = "Волна %d / %d     %02d:%02d"%[wave,wave_count(),ceili(phase_time)/60,ceili(phase_time)%60]
 	if phase=="prep":
 		timer_label.text += "
 Enter  ·  %s     B  ·  Постройки"%("Отменить" if h.ready else "Готов")
@@ -1922,11 +2033,12 @@ Enter  ·  %s     B  ·  Постройки"%("Отменить" if h.ready else
 		if phase_time<=0:
 			timer_label.text = "Добейте босса"
 		for enemy in foes.values():
-			if enemy.kind>=6:
+			if is_boss(enemy.kind):
 				timer_label.text += "
-%s    %d HP"%[Kit.ENEMIES[enemy.kind],ceili(enemy.hp)]
+%s    %d HP"%[Enemy.entry(enemy.kind)[0] if enemy.kind>=8 else Kit.ENEMIES[enemy.kind],ceili(enemy.hp)]
 		if h.hp<=0:
 			timer_label.text += "
+До конца волны" if arena.is_spiral else "
 Ждите помощи напарника"
 		elif player.status:
 			timer_label.text += "
@@ -2129,7 +2241,7 @@ func run_checks(id,h):
 		print("PASS smoke")
 		end_check()
 	elif test=="client" and heroes.size()==6:
-		assert(id!=1 and h.kind==test_slot%5 and arena.ropes.size()==8)
+		assert(id!=1 and h.kind==test_slot%5 and arena.is_spiral)
 		player.position.x = test_slot
 		if phase=="fight" and wave==1 and test_slot==5 and not deployed_in_test:
 			deployed_in_test = true
@@ -2190,3 +2302,223 @@ func test_done():
 		print("PASS client ",test_slot)
 		test = ""
 		end_check()
+
+func spiral_spawn(alive,dt):
+	if not reinforcements_enabled or phase_time<=0:
+		return
+	spawn_timer -= dt
+	if spawn_timer>0:
+		return
+	var caps = Enemy.limits(wave,difficulty,heroes.size())
+	var counts = [0,0,0,0]
+	for e in foes.values():
+		if e.kind>=Enemy.FIRST:
+			counts[Enemy.entry(e.kind)[1]] += 1
+	var batch = 10
+	for n in batch:
+		var categories = []
+		for category in 4:
+			if counts[category]<caps[category] and (category!=3 or mini_spawned<caps[3]):
+				categories.append(category)
+		if categories.is_empty():
+			break
+		# Fill rare slots first, then sample the remaining deficits.
+		var category = categories.back() if spawn_index%5==0 else categories.pick_random()
+		var kind = Enemy.pick(category,wave)
+		var site = spawn_site(alive,kind)
+		spawn_index += 1
+		if kind<0 or site==null:
+			continue
+		spawn(kind,site)
+		counts[category] += 1
+		if category==3:
+			mini_spawned += 1
+	var intensity = (1+.25*(wave-1))*Enemy.COUNT[difficulty]*Enemy.party(heroes.size())*(1.25 if wave>=5 else 1.)
+	spawn_timer = maxf(.18,1.8/intensity)
+
+func ground_route(enemy,goal,speed,dt,can_pad):
+	if enemy.has("launch_target"):
+		var t = enemy.get("launch_t",0.)+dt
+		enemy.launch_t = t
+		var point = enemy.launch_origin.lerp(enemy.launch_target,clampf(t/2.4,0,1))+Vector3.UP*(11*t*(2.4-t))
+		if t>=2.4:
+			enemy.pos = enemy.launch_target
+			enemy.erase("launch_target")
+			enemy.route_time = 0.
+		else:
+			if visible_from(enemy.pos,point):
+				enemy.pos = point
+			else:
+				enemy.pos = enemy.launch_origin
+				enemy.erase("launch_target")
+				enemy.pad_cool = 5.
+		return
+	enemy.pad_cool = maxf(0,enemy.get("pad_cool",0.)-dt)
+	if can_pad and enemy.pad_cool<=0:
+		for pad in arena.pad_links:
+			if absf(enemy.pos.y-pad[0].y-.85)<1. and pad[1].distance_to(goal)+5<pad[0].distance_to(goal):
+				var origin = pad[0]+Vector3.UP*.85
+				if enemy.pos.distance_to(origin)<2.:
+					enemy.launch_origin = enemy.pos
+					enemy.launch_target = pad[1]+Vector3.UP*.85
+					enemy.launch_t = 0.
+					return
+				if enemy.pos.distance_to(origin)<7.:
+					pursue(enemy,origin,speed*dt)
+					return
+	var graph = arena.graph
+	var from = graph.get_closest_point(enemy.pos)
+	var to = graph.get_closest_point(goal)
+	enemy.route_time = enemy.get("route_time",0.)-dt
+	if enemy.route_time<=0 and (enemy.get("route_goal",-1)!=to or not enemy.get("route",[]).size()):
+		enemy.route_time = .65
+		enemy.route_goal = to
+		enemy.route = [] if from==to else Array(graph.get_point_path(from,to))
+		if enemy.route.size() and enemy.pos.distance_to(enemy.route[0])<1.:
+			enemy.route.pop_front()
+	var route = enemy.get("route",[])
+	if route.size():
+		var next = route[0]
+		var next_pos = enemy.pos.move_toward(next,speed*dt)
+		if visible_from(enemy.pos,next_pos):
+			enemy.pos = next_pos
+		else:
+			enemy.route_time = 0.
+		if enemy.pos.distance_to(next)<.12:
+			route.pop_front()
+	elif from==to and absf(goal.y-graph.get_point_position(to).y)<1.7:
+		# Stay on a supported surface; never chase into a vertical gap.
+		var next = enemy.pos.move_toward(Vector3(goal.x,enemy.pos.y,goal.z),speed*dt)
+		var ground = PhysicsRayQueryParameters3D.create(next,next-Vector3.UP*2.,1,[player.get_rid()])
+		if not get_world_3d().direct_space_state.intersect_ray(ground).is_empty() and visible_from(enemy.pos,next):
+			enemy.pos = next
+
+func mechanical_tick(key,e,victim,alive,dt):
+	var kind = e.kind
+	var spec = Enemy.entry(kind)
+	var goal = victim.pos+Vector3.UP*.85
+	var distance = e.pos.distance_to(goal)
+	var speed = spec[5]*(1+.02*(wave-1))*(.65 if e.frost>0 else 1.)
+	e.timer -= dt
+	e.special = e.get("special",0.)-dt
+	# A phase drone commits to a vertical traversal, never shoots inside a slab.
+	if kind==14:
+		if not e.has("phase_target") and goal.y-e.pos.y>1.5:
+			var probe = PhysicsRayQueryParameters3D.create(e.pos,e.pos+Vector3.UP*2.,1,[player.get_rid()])
+			probe.hit_from_inside = true
+			var obstruction = get_world_3d().direct_space_state.intersect_ray(probe)
+			if obstruction and obstruction.rid in arena.phase_slabs:
+				e.phase_target = goal.y
+				e.phase_wait = .45
+				broadcast_sound("call6",e.pos,0,-6,350)
+		if e.has("phase_target"):
+			e.phase_wait -= dt
+			if e.phase_wait<=0:
+				var next = e.pos+Vector3.UP*minf(maxf(0.,e.phase_target-e.pos.y),speed*dt)
+				var exclude = arena.phase_slabs.duplicate()
+				exclude.append(player.get_rid())
+				var ray = PhysicsRayQueryParameters3D.create(e.pos,next,1,exclude)
+				if get_world_3d().direct_space_state.intersect_ray(ray).is_empty():
+					e.pos = next
+				else:
+					e.phase_target = e.pos.y
+				if e.pos.y>=e.phase_target-.01:
+					e.erase("phase_target")
+					e.erase("phase_wait")
+			return
+	var sight = visible_from(e.pos,goal)
+	if kind==15:
+		if e.has("blast"):
+			e.blast -= dt
+			if e.blast<=0:
+				for h in alive:
+					if h.pos.distance_to(e.pos)<4 and visible_from(e.pos,h.pos+Vector3.UP):
+						impact(h,heroes.find_key(h),kind,key)
+				foes.erase(key)
+			return
+		if distance<2.8 and sight:
+			e.blast = 1.5
+			if network:
+				blast_marker.rpc(e.pos-Vector3.UP*.85,4.,1.5)
+			else:
+				blast_marker(e.pos-Vector3.UP*.85,4.,1.5)
+			broadcast_sound("call7",e.pos,0,-4,300)
+			return
+	if kind==17 and e.has("shell"):
+		e.shell_time -= dt
+		if e.shell_time<=0:
+			for h in alive:
+				if absf(h.pos.y-e.shell.y)<2. and h.pos.distance_to(e.shell)<6:
+					impact(h,heroes.find_key(h),kind,key)
+			e.erase("shell")
+		return
+	if kind==17 and e.timer<=0 and distance<32:
+		e.shell = victim.pos
+		e.shell_time = 2.
+		if network:
+			blast_marker.rpc(e.shell,6.,2.)
+		else:
+			blast_marker(e.shell,6.,2.)
+		e.timer = Enemy.interval(kind,wave)+2.
+		broadcast_sound("call7",e.pos,0,-4,300)
+		return
+	if kind==11 and e.special<=0 and distance<12:
+		e.special = 5.
+	if kind==11 and e.special>4.5:
+		speed *= 1.8
+	if kind==16:
+		# Follow allies rather than attacking; reduction is applied in hurt().
+		var closest = INF
+		for other in foes.values():
+			if other!=e and other.kind!=16 and other.pos.distance_squared_to(e.pos)<closest:
+				closest = other.pos.distance_squared_to(e.pos)
+				goal = other.pos+Vector3.UP*2
+		distance = e.pos.distance_to(goal)
+	if kind in [9,12,14]:
+		var range_max = 22. if kind==12 else 16.
+		if sight and distance<range_max and e.timer<=0:
+			e.timer = Enemy.interval(kind,wave)
+			e.attack_damage = enemy_damage(kind)
+			if kind==14 and e.special<=0:
+				e.special = 8.
+				e.attack_damage = 25*Enemy.DAMAGE[difficulty]*(1+.1*(wave-1))
+			elif kind==14:
+				e.attack_damage *= 3.
+			impact(victim,heroes.find_key(victim),kind,key)
+			e.erase("attack_damage")
+			broadcast_sound("auto",e.pos,0,-14,150)
+		if sight and distance<range_max and distance>(15. if kind==12 else 10.):
+			return
+		if sight and distance< (10. if kind!=12 else 15.) and spec[8] in ["fly","phase"]:
+			goal = e.pos+(e.pos-goal).normalized()*5
+	if kind in [8,10,11,13] and distance<1.8 and sight and e.timer<=0:
+		e.timer = Enemy.interval(kind,wave)
+		impact(victim,heroes.find_key(victim),kind,key)
+		if kind==13 and victim.hp>0:
+			drag_peer(heroes.find_key(victim),victim.pos+(victim.pos-e.pos).normalized()*3)
+		return
+	if spec[8] in ["fly","phase"]:
+		if kind==16 and distance<3.:
+			return
+
+		pursue(e,goal,speed*dt)
+	else:
+		ground_route(e,goal,speed,dt,spec[8]=="pad")
+
+
+@rpc("authority","call_local","reliable")
+func blast_marker(pos:Vector3,radius:float,duration:float):
+	var mark = MeshInstance3D.new()
+	var ring = TorusMesh.new()
+	ring.inner_radius = radius-.12
+	ring.outer_radius = radius
+	ring.rings = 24
+	ring.ring_segments = 6
+	mark.mesh = ring
+	var mat = StandardMaterial3D.new()
+	mat.albedo_color = Color("ff532f")
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mark.material_override = mat
+	add_child(mark)
+	mark.position = pos+Vector3.UP*.09
+	get_tree().create_timer(duration).timeout.connect(mark.queue_free)
