@@ -551,8 +551,39 @@ static func parkour(g):
 	g.foes.clear()
 	h.pos = Vector3(0,-14,0)
 	h.hp = 100
+	h.maxshield = 500
 	h.shield = 500
-	g.simulate(.016)
-	assert(h.hp==0 and h.shield==0 and h.fell)
+	g.update_phase(.016)
+	assert(h.hp==100 and h.shield==500 and h.pos.y>0)
+	h.flags.peak = 32
+	h.movement = 0
+	g.environment_tick(h,1,.016)
+	assert(h.hp==100 and h.shield==500)
+	g.clear_bolts()
+	h.hit = 0
+	h.shield = 0
+	var shooter = {"pos":h.pos+Vector3(0,.95,-6),"kind":9}
+	g.launch_bolt(-1,shooter,h,10)
+	assert(h.hp==100 and g.bolts.size()==1)
+	for i in 45:
+		g.advance_bolts(1./60)
+	assert(h.hp<100 and g.bolts.is_empty() and "Боевой дрон" in g.damage_note.text)
+	var before = h.hp
+	h.hit = 0
+	g.launch_bolt(-1,shooter,h,10)
+	h.pos.x += 3
+	for i in 200:
+		g.advance_bolts(1./60)
+	assert(h.hp==before)
+	h.pos.x -= 3
+	var cover = a.brick(a,h.pos+Vector3(0,1,-3),Vector3(2,2,.4),Color.GRAY,true).get_parent()
+	await g.get_tree().physics_frame
+	await g.get_tree().physics_frame
+	g.launch_bolt(-1,shooter,h,10)
+	for i in 45:
+		g.advance_bolts(1./60)
+	assert(h.hp==before and g.bolts.is_empty())
+	cover.queue_free()
+	print("PASS fall recovery, landing, delayed hit, source, dodge and cover")
 	print("PASS parkour")
 	g.end_check()
